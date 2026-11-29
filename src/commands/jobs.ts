@@ -53,6 +53,7 @@ import { runJobsWork } from './jobs/work.ts';
 import { runJobsSupervisor } from './jobs/supervisor.ts';
 import { runJobsWatch } from './jobs/watch.ts';
 import type { JobsCommandContext } from './jobs/shared.ts';
+import { withLocalScope } from '../core/engine-scope-store.ts';
 
 // Moved to src/core/minions/handlers/ (refactor wave 1); re-exported so importers keep this path.
 export { resolveJobPull } from '../core/minions/handlers/job-pull.ts';
@@ -348,6 +349,13 @@ OPTIONS (start)
   --nice N             OS priority for supervisor + worker children
   --job-isolation M    Passed through to the worker (see jobs work --help)
 
+ENVIRONMENT (start)
+  GBRAIN_WORKER_ONLY_NAMES  Comma-separated job names the supervisor probe
+                       and its worker child may claim. Set it in the
+                       environment only: the supervisor has no flag for it.
+                       An empty list or an unknown name refuses start with
+                       exit 2, before --detach forks.
+
 EXIT CODES (start)
   0 clean shutdown   1 max crashes exceeded
   2 another supervisor holds the PID lock   3 PID file unwritable
@@ -479,7 +487,12 @@ const JOBS_SUBCOMMANDS: Record<string, (ctx: JobsCommandContext) => Promise<void
   watch: runJobsWatch,
 };
 
-export async function runJobs(engineOrNull: BrainEngine | null, args: string[]): Promise<void> {
+/** `gbrain jobs` (the worker included) runs in a local scope, so its own AI calls use the process gateway (engine-scope.ts). */
+export function runJobs(engineOrNull: BrainEngine | null, args: string[]): Promise<void> {
+  return withLocalScope(() => runJobsCommand(engineOrNull, args));
+}
+
+async function runJobsCommand(engineOrNull: BrainEngine | null, args: string[]): Promise<void> {
   const sub = args[0];
 
   // Help guards run BEFORE the thin-client refusal below: cli.ts routes

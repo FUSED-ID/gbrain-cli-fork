@@ -23,9 +23,17 @@
     "addTimelineEntry#default": {},
     "batchLoadEmotionalInputs#default": {},
     "batchLoadEmotionalInputs#slugs": {},
+    "clearCodeTraversalCache#allSources": {
+      "raw": 1
+    },
+    "clearCodeTraversalCache#sourceId": {
+      "raw": 1
+    },
     "consolidateFact#default": {},
     "countChunklessPagesWithContent#default": {},
     "countChunklessPagesWithContent#sourceId": {},
+    "countPagesBy#grouped+since+remote": {},
+    "countPagesBy#totals": {},
     "countStaleChunks#default": {
       "raw": 1
     },
@@ -72,6 +80,8 @@
     "findOrphanPages#inbound": {},
     "findOrphanPages#sourceId": {},
     "findOrphanPages#sourceIds+excludePrivate": {},
+    "findPages#glob+types+sourceIds+remote": {},
+    "findPages#name": {},
     "findTrajectory#default": {},
     "findTrajectory#event": {},
     "findTrajectory#sourceIds+metric+since+until": {},
@@ -123,6 +133,9 @@
     },
     "getChunksWithEmbeddings#default": {},
     "getChunksWithEmbeddings#sourceId+includeUnsealed": {},
+    "getCodeTraversalCache#default": {
+      "raw": 1
+    },
     "getContradictionCacheEntry#default": {},
     "getEdgesByChunk#default": {},
     "getEdgesByChunk#in+edgeType": {},
@@ -154,6 +167,9 @@
     "getScorecard#sourceId": {},
     "getSince#default": {},
     "getSince#kind+sourceId": {},
+    "getSource#default": {
+      "raw": 1
+    },
     "getTags#default": {},
     "getTags#excludePrivate+liveOnly": {},
     "getTags#sourceIds": {},
@@ -172,11 +188,21 @@
     "getVersions#metadataOnly": {},
     "getVersions#sourceId": {},
     "getVersions#sourceIds": {},
-    "insertFact#default": {},
-    "insertFact#noEntity": {},
-    "insertFact#supersedeId+embedding": {},
-    "insertFacts#default": {},
-    "insertFacts#deleteForPageFirst": {},
+    "insertFact#default": {
+      "raw": 2
+    },
+    "insertFact#noEntity": {
+      "raw": 1
+    },
+    "insertFact#supersedeId+embedding": {
+      "raw": 2
+    },
+    "insertFacts#default": {
+      "raw": 2
+    },
+    "insertFacts#deleteForPageFirst": {
+      "raw": 2
+    },
     "invalidateContentDriftEmbeddings#default": {
       "raw": 3,
       "tx": 1
@@ -210,8 +236,12 @@
       "raw": 1
     },
     "listEnrichCandidates#default": {},
+    "listEnrichCandidates#owner-contact": {},
+    "listEnrichCandidates#owner-contact-no-owner": {},
     "listEnrichCandidates#sourceId": {},
     "listEnrichCandidates#sourceIds+reenrich": {},
+    "listEntityKeyRows#after": {},
+    "listEntityKeyRows#default": {},
     "listFactsByEntity#allFilters": {},
     "listFactsByEntity#default": {},
     "listFactsBySession#allFilters": {},
@@ -221,6 +251,8 @@
     "listFactsKeyset#strictTime": {},
     "listFactsSince#allFilters": {},
     "listFactsSince#default": {},
+    "listFiles#default": {},
+    "listFiles#page_slug": {},
     "listFilesForPage#default": {},
     "listLinkSources#default": {},
     "listLinkSources#sourceId": {},
@@ -240,6 +272,7 @@
     "listPages#updated_after": {},
     "listPrefixSampledPages#default": {},
     "listPrefixSampledPages#sourceIds": {},
+    "listSourceLocalPaths#default": {},
     "listStaleChunks#default": {
       "raw": 1
     },
@@ -272,16 +305,28 @@
       "raw": 4,
       "tx": 1
     },
+    "lockSourceRow#default": {
+      "raw": 1
+    },
     "markPagesAttendanceBlocked#default": {},
     "markPagesExtractedBatch#default": {},
-    "mergeOntologyFact#corroborate": {},
-    "mergeOntologyFact#insert": {},
-    "mergeOntologyFact#supersede": {},
+    "mergeOntologyFact#corroborate": {
+      "raw": 2
+    },
+    "mergeOntologyFact#insert": {
+      "raw": 2
+    },
+    "mergeOntologyFact#supersede": {
+      "raw": 2
+    },
     "migrateFactsToCanonical#default": {
       "raw": 1
     },
     "purgeDeletedPages#default": {},
     "purgeDeletedPages#dryRun": {},
+    "putCodeTraversalCache#default": {
+      "raw": 1
+    },
     "putContradictionCacheEntry#default": {},
     "putPage#blankBody": {
       "raw": 5,
@@ -307,6 +352,9 @@
     "readPageSnapshot#default": {},
     "readPageSnapshot#sourceId": {},
     "readPageSnapshotsBatch#default": {},
+    "readSourceRow#default": {
+      "raw": 1
+    },
     "refreshPageBody#default": {},
     "removeLink#default": {},
     "removeLink#linkSource": {},
@@ -320,11 +368,11 @@
       "tx": 1
     },
     "replaceDerivedLinks#default": {
-      "raw": 13,
+      "raw": 12,
       "tx": 1
     },
     "replaceDerivedLinksBatch#default": {
-      "raw": 13,
+      "raw": 12,
       "tx": 1
     },
     "resolveSlugWithAlias#default": {},
@@ -347,6 +395,14 @@
     },
     "revertToVersion#default": {},
     "revertToVersion#sourceId": {},
+    "sealChunks#default": {
+      "raw": 4,
+      "tx": 1
+    },
+    "sealChunks#expectedRevision": {
+      "raw": 4,
+      "tx": 1
+    },
     "searchKeyword#cjk": {
       "raw": 2,
       "tx": 1
@@ -405,7 +461,7 @@
     "traversePathsDetailed#out+sourceId+linkType": {},
     "updatePageContextualRetrievalState#default": {},
     "updateSlug#moved": {
-      "raw": 17,
+      "raw": 19,
       "tx": 1
     },
     "updateSlug#noop": {

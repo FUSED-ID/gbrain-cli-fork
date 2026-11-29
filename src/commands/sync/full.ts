@@ -19,6 +19,8 @@ import {
   isSkippablePath,
   resolveAutoSkipThreshold,
   summarizeFailuresByCode,
+  STRICT_REQUIRES_MANAGED,
+  strictRequiresManagedAdvice,
   isEmbeddingInfraCode,
   DEFAULT_SOURCE_ID,
   RENAME_SENTINEL_PREFIX,
@@ -52,6 +54,7 @@ import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
+import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 
 /** GBRA-287: one DB-only page a full sync kept but could not re-export: its source path, the failure and what to do. */
@@ -116,11 +119,17 @@ export async function performFullSync(
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
   await moveHeldRenames(engine, holds, holdRoot);
+  // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
+  // every page, so it archives no snapshot to annotate and runs no scan).
+  const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
+  const reasons = await scanClassicReasons(engine, { sourceId: opts.sourceId, company, anchorPath, gitRoot: gitContextRoot, from: null, to: headCommit,
+    imports: known?.any === true ? 1 : 0 });
   let result: import('../import.ts').RunImportResult;
   try {
     result = await runImport(engine, importArgs, {
       signal: opts.signal,
       commit: headCommit,
+      history: filePath => fileHistory(reasons, filePath),
       strategy: opts.strategy,
       sourceId: opts.sourceId,
       exclude: opts.exclude,
@@ -130,6 +139,7 @@ export async function performFullSync(
       // issue #1939: performFullSync owns the failure ledger + bookmark via the
       // shared gate below; don't let runImport double-record or write its own.
       managedBookmark: true,
+      noticeRun: 'sync',
       // #5988: a held rename destination whose old page changed is held, never imported as a new page.
       heldPaths: new Set(holds?.heldPaths),
       // #5988: content refusals are held, not failed (never gating the bookmark).
@@ -198,7 +208,7 @@ export async function performFullSync(
   // that throws never clears anything, and the sweep carries the full
   // clear-then-verify-restore semantics.
   await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
-  if (!fullGate.advanced) return await reportBlockedFullSync(engine, opts, anchorPath, headCommit, result, fullGate);
+  if (!fullGate.advanced) return withReasonNotices(await reportBlockedFullSync(engine, opts, anchorPath, headCommit, result, fullGate), reasons, opts.sourceId);
   if (fullGate.acknowledged > 0) {
     serr(`  Acknowledged ${fullGate.acknowledged} failure(s) and advanced past them.`);
   }
@@ -243,7 +253,7 @@ export async function performFullSync(
   const { readPageSizeStates, addSizeState } = await import('../../core/page-embedding-budget.ts');
   const sizeStates = (await readPageSizeStates(engine, fullSourceId, null))
     .reduce<import('../../core/page-embedding-budget.ts').SyncSizeStates | undefined>((tally, state) => addSizeState(tally, state), undefined);
-  return {
+  return withReasonNotices({
     status: 'first_sync',
     fromCommit: null,
     toCommit: headCommit,
@@ -261,8 +271,9 @@ export async function performFullSync(
     ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
     ...(result.type_warnings ? { type_warnings: result.type_warnings } : {}),
     ...(result.resealed ? { resealed: result.resealed } : {}),
+    ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}),
     ...(reexportFailures.length ? { reexport_failures: reexportFailures } : {}),
-  };
+  }, reasons, opts.sourceId);
 }
 
 async function fullSyncDryRun(engine: BrainEngine, syncScopeRoot: string, headCommit: string, opts: SyncOpts & { metafilePages: MetafilePagesMode },
@@ -315,6 +326,7 @@ async function reportBlockedFullSync(
   fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>,
 ): Promise<SyncResult> {
   const codeBreakdown = formatCodeBreakdown(result.failures);
+  const strictRefused = summarizeFailuresByCode(result.failures).some(c => c.code === STRICT_REQUIRES_MANAGED);
   if (fullGate.sentinelBlocked) {
     // #3479 review — say WHICH sentinel fired: a `<rename:…>` block here
     // used to print the history-changed message, pointing the operator at
@@ -339,7 +351,9 @@ async function reportBlockedFullSync(
     // #3875: code-aware copy — provider-infra failures must not be routed
     // to --skip-failed (same rationale as the incremental gate above).
     const infraCodes = summarizeFailuresByCode(result.failures).filter(c => isEmbeddingInfraCode(c.code));
-    if (infraCodes.length > 0) {
+    if (strictRefused) {
+      serr(`\nFull sync blocked: ${fileFailCount} file(s) failed (${STRICT_REQUIRES_MANAGED}):\n${codeBreakdown}\n${formatFailedFileList(result.failures)}\n\n${strictRequiresManagedAdvice(opts.sourceId)}`);
+    } else if (infraCodes.length > 0) {
       serr(
         `\nFull sync blocked: ${fileFailCount} file(s) failed — embedding provider errors:\n` +
         `${codeBreakdown}\n\n` +
@@ -369,6 +383,7 @@ async function reportBlockedFullSync(
     pagesAffected: [],
     failedFiles: result.failures.length,
     failureCodes: summarizeFailuresByCode(result.failures),
+    ...(strictRefused ? { failureAdvice: strictRequiresManagedAdvice(opts.sourceId) } : {}),
   };
 }
 
@@ -527,7 +542,7 @@ async function reconcileFullSyncDeletes(
           try {
             const r = await writePageThrough(engine, slug, { sourceId: sid, expectedFileBytes: null });
             if (r.written) { reExported++; continue; }
-            if (r.skipped === 'disabled_by_config' || r.skipped === 'url_clone') continue;
+            if (r.skipped === 'disabled_by_config' || r.skipped === 'mirror_read_only' || r.skipped === 'url_clone') continue;
             if (r.skipped === 'file_changed') throw new OperationError('file_database_drift', 'The checkout file exists; re-export only restores absent files.', `If the file holds the newer edit, run gbrain sync --source ${sid} to import it; otherwise ask the user which version to keep.`);
             if (r.error) throw new Error(r.error);
             if (r.skipped === 'over_push_scan_cap') {

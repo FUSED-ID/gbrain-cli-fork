@@ -566,6 +566,7 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
       if (sql.trimStart().startsWith('SELECT')) return [{ id: 'boom' }];
       throw Object.assign(new Error(message), { code });
     },
+    readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
   }) as never;
 
   test('gbrain#4115 \u2014 a NON-FK error re-raises instead of reading as blocked (review gap G8)', async () => {
@@ -585,6 +586,7 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
         if (sql.trimStart().startsWith('SELECT')) return [{ id: 'restored-mid-sweep' }];
         return [];
       },
+      readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
     } as never;
     const { purged, blocked } = await purgeExpiredSources(stub);
     expect(purged).toEqual([]);
@@ -801,6 +803,7 @@ describe('FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)', () => 
         if (sql.includes('oauth_clients')) sawOauthQuery = true;
         return [];
       },
+      readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
     } as any;
     expect(await purgeExpiredSources(purgeStub)).toEqual({ purged: [], blocked: [] });
     expect(sawOauthQuery).toBe(false);
@@ -892,6 +895,7 @@ describe('purgeExpiredSources \u2014 clone cleanup containment', () => {
         }
         return [{ id }];
       },
+      readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
     } as never;
   }
 

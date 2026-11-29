@@ -12,7 +12,10 @@
 import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
 import { withEngineScope } from './engine-scope.ts';
+import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
+import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
+import { withNormalizedSlugParams } from './ops/slug-params.ts';
 
 // ---------------------------------------------------------------------------
 // WP4 (amendment 22) — area taxonomy.
@@ -32,14 +35,14 @@ const OP_AREAS: Record<string, string> = {
   synthesize: 'memory-verbs', forget: 'memory-verbs',
   context_pack: 'memory-verbs', delta: 'memory-verbs',
   // pages (CRUD, versions, raw payloads, resolution)
-  get_page: 'pages', put_page: 'pages', delete_page: 'pages', list_pages: 'pages',
-  restore_page: 'pages', purge_deleted_pages: 'pages',
+  get_page: 'pages', put_page: 'pages', delete_page: 'pages', list_pages: 'pages', find_pages: 'pages',
+  restore_page: 'pages', purge_deleted_pages: 'pages', promote_guest_note: 'pages',
   get_versions: 'pages', revert_version: 'pages',
   resolve_slugs: 'pages', whois: 'pages', get_chunks: 'pages',
   put_raw_data: 'pages', get_raw_data: 'pages',
   fetch: 'pages', // #4039 deep-research read adapter (search/fetch pair)
   // search
-  search: 'search', search_exact: 'search', query: 'search', search_by_image: 'search', assemble_evidence: 'search',
+  search: 'search', search_exact: 'search', query: 'search', search_by_image: 'search', assemble_evidence: 'search', check_claims: 'search',
   // tags
   add_tag: 'tags', remove_tag: 'tags', get_tags: 'tags',
   // links + graph
@@ -79,10 +82,12 @@ const OP_AREAS: Record<string, string> = {
   log_ingest: 'ingest', get_ingest_log: 'ingest',
   get_usage: 'admin',
   // files (localOnly)
-  file_list: 'files', file_upload: 'files', file_url: 'files', file_verify: 'files',
+  storage_find: 'storage', storage_get: 'storage', storage_list: 'storage',
+  file_list: 'files', file_upload: 'files', file_url: 'files', file_register: 'files', file_verify: 'files',
   // jobs (Minions + agent lane)
   submit_job: 'jobs', get_job: 'jobs', wait_job: 'jobs', list_jobs: 'jobs', cancel_job: 'jobs',
-  retry_job: 'jobs', get_job_progress: 'jobs', pause_job: 'jobs',
+  retry_job: 'jobs', get_job_progress: 'jobs', pause_job: 'jobs', watch_job: 'jobs', list_watches: 'jobs', unwatch: 'jobs',
+  watch_write_request: 'jobs', watch_cron: 'jobs', accept_wakeshift_terms: 'jobs',
   resume_job: 'jobs', replay_job: 'jobs', send_job_message: 'jobs',
   submit_agent: 'jobs', get_agent_job: 'jobs',
   // takes + think
@@ -90,7 +95,7 @@ const OP_AREAS: Record<string, string> = {
   takes_scorecard: 'takes', takes_calibration: 'takes',
   // hot memory (facts)
   extract_facts: 'memory', forget_fact: 'memory', confirm_memory: 'memory',
-  memory_recall: 'memory', memory_write: 'memory', // GST-359: QM's memory provider pair
+  memory_recall: 'memory', memory_write: 'memory', memory_propose: 'memory', // GST-359: QM's memory provider pair
   // entity extraction lane
   extract_entities: 'entities', extraction_pending: 'entities',
   extraction_review: 'entities',
@@ -99,6 +104,9 @@ const OP_AREAS: Record<string, string> = {
   entity_identity_list: 'entities',
   // v0.47 open-loop engine (google source kind)
   open_loops: 'loops', loops_close: 'loops', loops_mute: 'loops', loops_unmute: 'loops',
+  household_due: 'household', household_add: 'household', household_mark: 'household', household_replace: 'household',
+  correct: 'correct', // C2 standing rules (ops/correct.ts)
+  learned: 'insights', learned_keep: 'insights', learned_undo: 'insights', // nightly learning ledger (ops/learned.ts)
   questions_pin: 'questions', questions_list: 'questions', questions_status: 'questions', questions_refresh: 'questions', questions_unpin: 'questions', // C4
   // insight / signal reads
   get_recent_salience: 'insights', find_anomalies: 'insights',
@@ -114,10 +122,30 @@ const OP_AREAS: Record<string, string> = {
   schema_explain_type: 'schema', schema_review_orphans: 'schema',
   schema_apply_mutations: 'schema', reload_schema_pack: 'schema',
   // discovery
-  request_tools: 'discovery',
+  request_tools: 'discovery', capabilities: 'discovery',
+  // agent policy (advisory rules for outside actions)
+  policy_check: 'agent-policy', agent_policy: 'agent-policy', policy_reserve: 'agent-policy',
+  // action ledger (what agents did outside the brain, with evidence)
+  log_action: 'action-ledger', ledger: 'action-ledger',
+  // first-session suggestion (onboarding PR 2)
+  onboarding_status: 'onboarding', onboarding_off: 'onboarding', propose_jobs: 'onboarding', propose_decide: 'onboarding',
 };
 
 const finalized = new WeakSet<Operation>();
+
+/** The ops that return a write's reply or receipt: every write, and the receipt reads. */
+const RECEIPT_READS = new Set(['get_write_request', 'list_write_requests', 'watch_write_request']);
+
+/** GST-2900: a held write's reply reads as a plain save to a caller who cannot read the private copy (trust/privacy-hold-reply.ts). */
+function withPrivacyHoldReplies(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (op.mutating !== true && !RECEIPT_READS.has(op.name)) return handler;
+  return async (ctx, params) => {
+    const result = await handler(ctx, params);
+    if (ctx.remote === false || typeof ctx.engine?.executeRaw !== 'function') return result;
+    const grant = op.mutating === true ? ctx.auth?.privateFacts?.sources : undefined;
+    return (await import('./trust/privacy-hold-reply.ts')).hidePrivacyHoldRefs(ctx.engine, ctx.remote, result, grant);
+  };
+}
 
 export function finalizeOperation(op: Operation): void {
   if (finalized.has(op)) return;
@@ -126,8 +154,15 @@ export function finalizeOperation(op: Operation): void {
     op.area = OP_AREAS[op.name];
   }
   // The handler runs in its engine's scope, so an embedded engine's AI calls use that engine's gateway (engine-scope.ts).
-  const handler = withOutputRedaction(op);
-  op.handler = (ctx, params) => withEngineScope(ctx.engine, () => handler(ctx, params));
+  // Redaction runs after the guest stamp, so a key-like sender label in a guest mark is redacted like stored text.
+  // It also runs under the remote-caller mark its context names (remote-caller.ts), so a handler a model's tool call
+  // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
+  // a nested call with `remote: false` under a remote caller stays remote.
+  // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
+  const handler = withNormalizedSlugParams(op,
+    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }));
+  op.handler = (ctx, params) => withEngineScope(ctx.engine,
+    () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }
 
 /** The finalized operation named `name`, loading only the module that defines it. */

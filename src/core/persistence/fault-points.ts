@@ -8,6 +8,7 @@
  * no-op there; the gate's workers install one that SIGKILLs or stalls the
  * process at a chosen point.
  */
+import type { ClaimPhaseClock } from './claim-phase.ts';
 import type { EffectKind } from './effect-model.ts';
 import type { PublicationHooks } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -32,10 +33,13 @@ export type FaultPoint = `publication:${PublicationBoundary}` | `effect:${Effect
   // another request or lane group meanwhile, while the requests it already holds run on.
   | 'consumer:claiming'
   // #6712 PR 0: after `freezeEntry` froze an import entry (its bytes are read) and before the request is admitted or published.
-  | 'sync:after_freeze'
+  | 'sync:after_freeze' | 'sync:before_waiver_entry'
   // #6712 PR 1 (L2): after the cursor step that holds a failed entry and settles its index commits (`holdUnderGate`), and after
   // the cursor step that defers an entry whose file changed after admission past the manifest end (`deferChangedEntry`).
   | 'sync:held_settled' | 'sync:retry_deferred'
+  // #6712 PR 4b: after the cursor step that passes over a pass's entry whose file changed after admission (the level moved; the
+  // next round classifies the new level) commits.
+  | 'sync:passed_over'
   // #6712 PR 1: after a pass took the source's drain lease (before it reads the cursor); after each cursor the fan-in
   // superseded is retired (before the next one), and after a pass stamped its authority on a cursor another writer started.
   | 'sync:lease_acquired' | 'sync:cursor_adopted'
@@ -45,6 +49,8 @@ export type FaultPoint = `publication:${PublicationBoundary}` | `effect:${Effect
   | 'purge:slug_lookup' | 'purge:tail_recheck' | 'purge:pending_recheck' | 'purge:redaction_read'
   // #6511: before each keyset chunk of the preparation-time journal sweep (a stalling hook models a slow chunk), and the fact purge's planning read.
   | 'purge:sweep_chunk' | 'purge:carrying_lookup'
+  // GST-2689: after a purge labelled the pages derived from its origins (repair/origin-carry.ts) and before it deletes any row.
+  | 'purge:after_carry'
   // W1: before each keyset batch of the belief ledger's purge redaction (belief/purge.ts); a 57014 from the hook models its statement timeout.
   | 'purge:ledger_redaction'
   // Before a fact purge records its derivation sweep in its transaction (segment-derive.ts recordDerivationPurge); a 57014 from the hook models its statement timeout.
@@ -104,15 +110,18 @@ export type FaultPoint = `publication:${PublicationBoundary}` | `effect:${Effect
   | 'generation:published' | 'generation:retired' | 'generation:activated'
   // GBRA-161 PR 1b: as a managed generation member (an overwrite or retirement after its activation committed) is prepared.
   | 'generation:member'
-  // G8a (git-conversion.ts): after a conversion group's door commit, and after the strict-equivalent pass, before the flag is set.
-  | 'conversion:group_committed' | 'conversion:withhold_stamped' | 'conversion:withhold_committed' | 'conversion:before_flip';
+  // G8a (git-conversion.ts): after a conversion group's door commit, after the recheck (before the holds are cleared and the
+  // strict passes run), and after the strict-equivalent pass, before the flag is set.
+  | 'conversion:group_committed' | 'conversion:withhold_stamped' | 'conversion:withhold_committed' | 'conversion:after_recheck' | 'conversion:before_flip';
 /**
  * `signal` (#6278, `consumer:preparing` only): the preparation's abort signal, so
  * a stalling hook can model both the reporter's cases: a preparer that honours
- * cancellation (settle on abort) and one that ignores it (hang on).
+ * cancellation (settle on abort) and one that ignores it (hang on). `clock` (same
+ * seam): the preparation's claim-phase clock, so a hook that models a parked step
+ * enters it the way a preparer does and every claim renewal keeps stamping it.
  */
 /** `writeId` is the write request row: rows of a caller-bound replay share one `requestId` (crash-robot per-request seams key on the row). */
-export interface FaultDetail { requestId?: string; writeId?: string; effectId?: string; sourceId?: string; operation?: string | null; signal?: AbortSignal; slug?: string; path?: string;
+export interface FaultDetail { requestId?: string; writeId?: string; effectId?: string; sourceId?: string; operation?: string | null; signal?: AbortSignal; clock?: ClaimPhaseClock; slug?: string; path?: string;
   /** The `*_interruption_charged` seams: what was charged and the error it was charged for, so a probe can name a charge it did not expect. */
   interruption?: { cause: string; sqlstate: string | null; error: string };
   round?: number; read?: string; level?: { statements: number; confirm: { taken: boolean; reason: string | null; rows: number; narrow?: string; across?: true } | null; reused?: number;

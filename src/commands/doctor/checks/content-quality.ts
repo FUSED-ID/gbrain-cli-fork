@@ -14,6 +14,7 @@ import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { agentFix, checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
 import { scanDeadline } from '../budget.ts';
+import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 
 /** Oversized pages `oversized_pages` lists before it reports a floor. */
@@ -307,8 +308,10 @@ async function runQuarantine(ctx: DoctorContext): Promise<Check[]> {
         : 'No quarantined pages',
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    checks.push({ name: 'quarantined_pages', status: 'ok', message: `Skipped (${msg})` });
+    // Only a missing pages table is a clean skip; any other failure (#9924) is not a clean result.
+    checks.push(isMissingSchemaObject(err, 'table', 'pages')
+      ? { name: 'quarantined_pages', status: 'ok', message: 'Skipped (pages table unavailable)' }
+      : checkError('quarantined_pages', 'count quarantined pages', err));
   }
 
   progress.heartbeat('flagged_pages');
@@ -327,8 +330,9 @@ async function runQuarantine(ctx: DoctorContext): Promise<Check[]> {
         : 'No flagged pages',
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    checks.push({ name: 'flagged_pages', status: 'ok', message: `Skipped (${msg})` });
+    checks.push(isMissingSchemaObject(err, 'table', 'pages')
+      ? { name: 'flagged_pages', status: 'ok', message: 'Skipped (pages table unavailable)' }
+      : checkError('flagged_pages', 'count flagged pages', err));
   }
 
   // issue #160: extraction quarantine lane review nudge.
@@ -406,7 +410,8 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
       frontmatterOnly: true,
     });
 
-    if (report.total === 0 && !report.partial) {
+    const missing = report.per_source.filter(src => src.status === 'missing');
+    if (report.total === 0 && !report.partial && !missing.length) {
       const sources = report.per_source.length;
       checks.push({
         name: 'frontmatter_integrity',
@@ -420,6 +425,10 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
       // skipped so the user can tell which sources weren't checked.
       const sourceMessages: string[] = [];
       for (const src of report.per_source) {
+        if (src.status === 'missing') {
+          sourceMessages.push(`${src.source_id}: NOT SCANNED (its directory ${src.source_path} is missing)`);
+          continue;
+        }
         if (src.status === 'skipped') {
           // Codex adversarial #1: `gbrain frontmatter validate` takes a
           // filesystem PATH, not a source id. Pre-fix the hint pointed users
@@ -450,14 +459,16 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
       const repairHint = 'Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, '
         + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes';
       const sourcesWithIssues = report.per_source.filter(src => src.total > 0).map(src => src.source_id);
-      const fixHint = report.partial
+      const missingHint = missing.length ? `Restore the missing directory, or point the source at its checkout with gbrain sources set-path <id> <path>. ` : '';
+      const fixHint = missingHint + (report.partial
         ? `Raise GBRAIN_DOCTOR_FM_TIMEOUT_MS or run \`gbrain frontmatter validate <source-path>\` directly. ${repairHint}`
-        : repairHint;
+        : repairHint);
       checks.push({
         name: 'frontmatter_integrity',
         status: 'warn',
         // #7145: a partial walk is a floor with health unknown past it, readable without parsing the message.
-        details: { count: report.total, partial: report.partial, exact: !report.partial,
+        details: { count: report.total, partial: report.partial, exact: !report.partial && !missing.length,
+          ...(missing.length ? { missing_sources: missing.map(src => src.source_id) } : {}),
           ...(report.partial ? { ...boundUnknownDetails('time'), limit: fmTimeoutMs } : {}) },
         message:
           `${report.total} frontmatter issue(s)` +
@@ -465,7 +476,7 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
           `. ${sourceMessages.join('; ')}. ${fixHint}`,
         ...(sourcesWithIssues.length === 1 ? { fix: agentFix(['gbrain', 'repair', 'frontmatter', '--source', sourcesWithIssues[0]!],
           'Previews the line fix for each file the repair can fix and names the manual fix for the rest; it writes nothing.', 'frontmatter_integrity',
-          { docs: 'docs/guides/repair.md#frontmatter' }) } : {}),
+          { docs: 'docs/guides/repair.md#frontmatter' }) } : missing.length ? { fix_unavailable_reason: 'operator_judgement' as const } : {}),
       });
     }
     checks.push(frontmatterRepairableFromReport(report, fmTimeoutMs));

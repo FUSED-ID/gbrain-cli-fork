@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/operations.ts';
@@ -83,7 +83,11 @@ describe('1: gbrain repair ghost-pages --protected-page-override', () => {
         await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         const ctx = { engine, sourceId, remote: false, config: { engine: engine.kind, embedding_disabled: true } as never, dryRun: false, logger } as OperationContext;
         await submitPageMutation(ctx, { operation: 'put_page', params: { slug: BINDER, content: '---\ntype: note\ntitle: Binder\n---\n\nBinder body.\n', request_id: randomUUID() } });
-        unlinkSync(join(root, `${BINDER}.md`));
+        // GST-3637 (U): only a file a commit deleted is a retirable ghost; a never-committed file or a working-tree-only deletion is kept.
+        // So commit the Binder file, then commit its deletion.
+        const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=bg4', '-c', 'user.email=bg4@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root });
+        git('add', '-A'); git('commit', '-q', '-m', 'bg4 binder');
+        git('rm', '-q', `${BINDER}.md`); git('commit', '-q', '-m', 'bg4 binder moved');
         const live = async () => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, BINDER]))[0]!.n === 1;
         const run = async (argv: string[]) => {
           const printed: string[] = []; const logged: string[] = [];

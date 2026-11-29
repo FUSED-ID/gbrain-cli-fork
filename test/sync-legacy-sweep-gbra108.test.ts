@@ -126,12 +126,12 @@ for (const backend of testBackends()) {
           }
           // The counter saw both syncs (each reads its pages at least once).
           expect(small.records.length).toBeGreaterThan(12);
-          // Fork D1 (private-write routing): with no private source armed, every imported page reads the source list once to resolve its route (armed: about 6 statements per page, see TD D1-ROUTE-PER-PAGE-SOURCES)
-          // (import-private-route.ts -> private-source-routing.ts listSources). That read is pinned at exactly one per
-          // page and kept out of the upstream budget, which still bounds every other statement.
+          // Fork D1 (private-write routing), TD-SWEEP-ROUTE-1031: the screen reads the source list once per slice
+          // (sync-convergence.ts readPrivateSourceSnapshot) and every page routes from that snapshot, so the
+          // route read no longer runs once per page and the upstream budget bounds every statement again.
           const d1 = (records: StatementRecord[]) => records.filter(record => D1_ROUTE_READ.test(record.sql)).length;
-          expect(d1(large.records) - d1(small.records)).toBe(48 - 12);
-          const perPage = ((large.records.length - d1(large.records)) - (small.records.length - d1(small.records))) / (48 - 12);
+          expect(d1(large.records) - d1(small.records)).toBe(0);
+          const perPage = (large.records.length - small.records.length) / (48 - 12);
           expect(perPage).toBeLessThanOrEqual(PER_PAGE_BUDGET);
           const uses = (records: StatementRecord[]) => INVARIANT.map(pattern => [String(pattern), records.filter(record => pattern.test(record.sql)).length]);
           expect(uses(large.records)).toEqual(uses(small.records));

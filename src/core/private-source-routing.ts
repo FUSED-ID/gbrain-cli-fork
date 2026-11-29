@@ -11,6 +11,7 @@ import type { BrainEngine } from './engine.ts';
 import { gbrainPath } from './config.ts';
 import { parseSourceConfig } from './sources-load.ts';
 import { isPersonSlug } from './slug-namespace.ts';
+import { digest, sha256 } from './persistence/digest.ts';
 
 const DEFAULT_SOURCE_ID = 'default';
 const PRIVATE_SOURCE_ID = 'lg-private';
@@ -26,6 +27,9 @@ export interface PrivateWriteRouteInput {
   entityName?: string;
   entityType?: string;
 }
+
+export interface PrivateSourceRow { id: string; config: unknown; local_path: string | null }
+export interface PrivateSourceSnapshot { sources: PrivateSourceRow[]; stamp: string }
 
 export interface PrivateWriteRoute {
   sourceId: string;
@@ -202,7 +206,7 @@ async function configuredPrivateSource(engine: BrainEngine): Promise<string | nu
   return null;
 }
 
-async function listSources(engine: BrainEngine): Promise<Array<{ id: string; config: unknown; local_path: string | null }>> {
+async function listSources(engine: BrainEngine): Promise<PrivateSourceRow[]> {
   if (typeof engine.listAllSources === 'function') {
     const listed = await engine.listAllSources({ includeArchived: true });
     if (Array.isArray(listed)) return listed;
@@ -217,9 +221,7 @@ async function listSources(engine: BrainEngine): Promise<Array<{ id: string; con
   return fallback;
 }
 
-async function orderedSources(engine: BrainEngine): Promise<Array<{ id: string; config: unknown; local_path: string | null }>> {
-  const sources = await listSources(engine);
-  const configured = await configuredPrivateSource(engine);
+function orderSources(sources: PrivateSourceRow[], configured: string | null): PrivateSourceRow[] {
   return [
     ...(configured ? sources.filter(s => s.id === configured) : []),
     ...sources.filter(s => s.id === PRIVATE_SOURCE_ID),
@@ -227,8 +229,47 @@ async function orderedSources(engine: BrainEngine): Promise<Array<{ id: string; 
   ];
 }
 
-async function findPrivateSource(engine: BrainEngine): Promise<{ id: string; config: unknown; local_path: string | null } | null> {
-  const sources = await orderedSources(engine);
+function sourceRoutingStampInput(source: PrivateSourceRow): Record<string, unknown> {
+  const config = parseSourceConfig(source.config);
+  const privateRouting = config[POLICY_KEY];
+  const routing = privateRouting && typeof privateRouting === 'object' && !Array.isArray(privateRouting)
+    ? privateRouting as Record<string, unknown> : null;
+  const disk = diskPolicyFromSource(source);
+  return {
+    id: source.id,
+    local_path: source.local_path,
+    // databasePolicyFromSource reads exactly these two keys; unrelated source
+    // config writes must not invalidate a private-routing screen.
+    private_routing: {
+      excluded_people_markdown: typeof routing?.excluded_people_markdown === 'string' ? routing.excluded_people_markdown : null,
+      filing_rules_markdown: typeof routing?.filing_rules_markdown === 'string' ? routing.filing_rules_markdown : null,
+    },
+    // diskPolicyFromSource reads both files whenever local_path is present.
+    disk_policy: disk ? {
+      excluded_people_sha256: sha256(disk.excludedPeople),
+      filing_rules_sha256: sha256(disk.filingRules),
+    } : null,
+  };
+}
+
+function sourceInventoryStamp(sources: PrivateSourceRow[], configured: string | null): string {
+  return digest({ configured_private_source_id: configured,
+    sources: [...sources].sort((a, b) => a.id === 'default' ? -1 : b.id === 'default' ? 1 : a.id.localeCompare(b.id))
+      .map(sourceRoutingStampInput) });
+}
+
+export async function readPrivateSourceSnapshot(engine: BrainEngine): Promise<PrivateSourceSnapshot> {
+  const sources = await listSources(engine);
+  const configured = await configuredPrivateSource(engine);
+  return { sources: orderSources(sources, configured), stamp: sourceInventoryStamp(sources, configured) };
+}
+
+async function orderedSources(engine: BrainEngine): Promise<PrivateSourceRow[]> {
+  return (await readPrivateSourceSnapshot(engine)).sources;
+}
+
+async function findPrivateSource(engine: BrainEngine, snapshot?: PrivateSourceSnapshot): Promise<PrivateSourceRow | null> {
+  const sources = snapshot?.sources ?? await orderedSources(engine);
   return sources.find(source => policyFromSource(source)) ?? null;
 }
 
@@ -273,9 +314,9 @@ export async function assertPrivateRoutingArmed(engine: BrainEngine): Promise<{ 
   };
 }
 
-export async function resolvePrivateWriteSource(engine: BrainEngine, input: PrivateWriteRouteInput): Promise<PrivateWriteRoute> {
+export async function resolvePrivateWriteSource(engine: BrainEngine, input: PrivateWriteRouteInput, opts: { sourceSnapshot?: PrivateSourceSnapshot } = {}): Promise<PrivateWriteRoute> {
   const requested = input.requestedSourceId || DEFAULT_SOURCE_ID;
-  const source = await findPrivateSource(engine);
+  const source = await findPrivateSource(engine, opts.sourceSnapshot);
   if (!source || requested === source.id) return { sourceId: requested, routed: false, privateSourceId: source?.id };
   const policy = policyFromSource(source);
   if (!policy) return { sourceId: requested, routed: false, privateSourceId: source.id };
@@ -292,6 +333,15 @@ export async function resolvePrivateWriteSource(engine: BrainEngine, input: Priv
     }
   }
   return { sourceId: requested, routed: false, privateSourceId: source.id };
+}
+
+/** Recheck a screen's source inventory inside the publication transaction. */
+export async function assertPrivateSourceStamp(engine: BrainEngine, expected: string): Promise<void> {
+  await engine.executeRaw('LOCK TABLE sources IN SHARE MODE');
+  const sources = await listSources(engine);
+  const configured = await configuredPrivateSource(engine);
+  const actual = sourceInventoryStamp(sources, configured);
+  if (actual !== expected) throw new Error('private source inventory changed since screen; refusing publication');
 }
 
 export async function isPersonishPageWrite(

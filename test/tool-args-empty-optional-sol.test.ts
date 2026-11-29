@@ -23,6 +23,7 @@ import { handleToolCall } from '../src/mcp/server.ts';
 import { runRollout } from '../src/core/skillopt/rollout.ts';
 import { buildWriteCaptureRegistry } from '../src/core/skillopt/write-capture.ts';
 import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
+import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { operations, operationsByName, type Operation, type ParamDef } from '../src/core/operations.ts';
 import type { BenchmarkTask } from '../src/core/skillopt/types.ts';
 import type { ToolHandler } from '../src/core/ai/gateway.ts';
@@ -35,6 +36,7 @@ type Outcome = { ok: true; text: string } | { ok: false; code: string; text: str
 type Caller = (op: string, args: Record<string, unknown>) => Promise<Outcome>;
 
 let engine: PGLiteEngine;
+let chunkId: number;
 const paths: Record<string, Caller> = {};
 
 function thrown(e: unknown): Outcome {
@@ -96,6 +98,8 @@ function emptied(op: Operation, value: '' | null): Record<string, unknown> {
 }
 
 const summary = (o: Outcome) => (o.ok ? 'ok' : o.code);
+/** The result object of an answered call; MCP paths append notice blocks after it. */
+const resultJson = (o: Outcome) => JSON.parse(o.text.split('\n[gbrain ')[0]!) as Record<string, unknown>;
 /** The subagent registry reports a schema failure as a plain Error naming the param; every other path as invalid_params. */
 const refusal = (o: Outcome) => (!o.ok && (o.code === 'invalid_params' || /^brain_\w+: (Missing required parameter|Parameter ")/.test(o.text)) ? 'invalid_params' : summary(o));
 
@@ -105,6 +109,7 @@ beforeAll(async () => {
   await engine.initSchema();
   const put = await dispatchToolCall(engine, 'put_page', { slug: SLUG, content: `---\ntitle: Alpha Example\n---\n# Alpha Example\n\n${BODY_MARKER}.\n` }, { remote: false, sourceId: 'default' });
   expect(put.isError).toBeFalsy();
+  chunkId = Number((await engine.executeRaw<{ id: number }>('SELECT c.id FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = $1 ORDER BY c.id LIMIT 1', [SLUG]))[0]!.id);
 
   paths['mcp remote (http)'] = async (op, args) => fromDispatch(await dispatchToolCall(engine, op, args, { remote: true, transport: 'http', sourceId: 'default' }));
   paths['mcp local (stdio)'] = async (op, args) => fromDispatch(await dispatchToolCall(engine, op, args, { remote: false, transport: 'stdio', sourceId: 'default' }));
@@ -231,14 +236,21 @@ describe('GST-927: schema-ruled-out empty values (0, [], {}, false) read as omit
         refusal(await call('get_page', { slug: SLUG, around_chunk_id: -1 })),
         refusal(await call('get_page', { slug: SLUG, max_bytes: -5 })),
         refusal(await call('list_write_conflicts', { limit: 101 })),
-        refusal(await call('get_page', { slug: SLUG, lines: { from: 1, count: 2 }, bytes: { offset: 0, length: 10 } })),
-        refusal(await call('traverse_graph', { slug: SLUG, depth: 1, hops: [{ link_type: 'founded', toward: 'object' }] })),
+        refusal(await call('get_page', { slug: SLUG, lines: { from: 0, count: 2 } })),
         refusal(await call('get_versions', { slug: SLUG, diff: true })),
       ];
     }
     const refused = Object.fromEntries(Object.entries(outcomes).map(([k, v]) => [k, v.filter(o => o !== 'not_registered')]));
     expect(refused).toEqual(Object.fromEntries(Object.entries(outcomes).map(([k, v]) => [k, Array(v.filter(o => o !== 'not_registered').length).fill('invalid_params')])));
-    expect(refused['mcp remote (http)']).toHaveLength(6);
+    expect(refused['mcp remote (http)']).toHaveLength(5);
+    const kept: Record<string, string> = {};
+    for (const [name, call] of Object.entries(paths)) {
+      const out = await call('traverse_graph', { slug: SLUG, depth: 1, hops: [{ link_type: 'founded', toward: 'object' }] });
+      kept[name] = out.ok ? JSON.stringify((resultJson(out) as { set_aside?: { ignored: string[] } }).set_aside?.ignored) : summary(out);
+    }
+    const registered = Object.entries(kept).filter(([, v]) => v !== 'not_registered');
+    expect(Object.fromEntries(registered)).toEqual(Object.fromEntries(registered.map(([k]) => [k, '["depth"]'])));
+    expect(kept['mcp remote (http)']).toBe('["depth"]');
   }, 120_000);
 });
 
@@ -279,45 +291,93 @@ describe("GST-927: GBEV-3's replayed Sol shapes", () => {
     expect(results).toEqual(Object.fromEntries(Object.keys(paths).map(k => [k, 'walked'])));
   });
 
-  test("Sol's recorded window arguments still refuse: two window selectors are real values that change the answer", async () => {
-    const args = { slug: SLUG, ...SOL_GET_PAGE, lines: { from: 1, count: 200 }, bytes: { offset: 0, length: 40000 }, around_chunk_id: 7, max_bytes: 40000, view: 'read' };
-    const out = await paths['mcp remote (http)']!('get_page', args);
-    expect(out.ok).toBe(false);
-    expect(out.text).toContain('pass one window selector, not 3 (got lines and bytes and around_chunk_id)');
-    expect(out.text).toContain('Drop `bytes` and `around_chunk_id` to read the lines window');
-    const local = await handleToolCall(engine, 'get_page', args).then(() => null, (e: { fix?: { mcp?: { tool: string; arguments: Record<string, unknown> } } }) => e);
-    const fixed = local?.fix?.mcp?.arguments ?? {};
-    expect(Object.keys(fixed).filter(k => ['lines', 'bytes', 'around_chunk_id', 'cursor'].includes(k))).toEqual(['lines']);
-    expect(fixed).toMatchObject({ slug: SLUG, lines: { from: 1, count: 200 }, body: 'window', max_bytes: 40000, view: 'read', source_id: 'default' });
-    expect(fixed.include_content).toBeUndefined();
-    expect((local as { fix?: { argv?: string[] } } | null)?.fix?.argv).toEqual(['gbrain', 'get', '--source-id', 'default', '--body', 'window', '--lines', '1-200', '--context-lines', '20', '--max-bytes', '40000', '--view', 'read', '--outline-from', '0', '--', SLUG]);
-    const retried = await paths['mcp remote (http)']!('get_page', fixed);
-    expect([retried.ok, retried.text.includes(BODY_MARKER)]).toEqual([true, true]);
+  test("Sol's recorded window arguments read the around_chunk_id window on every entry point, and the response names what applied", async () => {
+    const args = { slug: SLUG, ...SOL_GET_PAGE, lines: { from: 1, count: 200 }, bytes: { offset: 0, length: 40000 }, around_chunk_id: chunkId, max_bytes: 40000, view: 'read' };
+    const results: Record<string, string> = {};
+    for (const [name, call] of Object.entries(paths)) {
+      const out = await call('get_page', args);
+      results[name] = out.ok && out.text.includes(BODY_MARKER) && out.text.includes('"applied":"around_chunk_id"') ? 'read' : `${summary(out)}: ${out.text.slice(0, 200)}`;
+    }
+    expect(results).toEqual(Object.fromEntries(Object.keys(paths).map(k => [k, 'read'])));
+    const r = JSON.parse((await paths['mcp remote (http)']!('get_page', args)).text) as { body: string; window_selector: Record<string, unknown>; compiled_truth?: unknown; content?: unknown };
+    expect(r.body).toBe('window');
+    expect(r.compiled_truth).toBeUndefined();
+    expect(r.content).toBeUndefined();
+    expect(r.window_selector).toEqual({ applied: 'around_chunk_id', ignored: ['lines', 'bytes', 'body', 'include_content'],
+      note: "Read the around_chunk_id window; ignored lines, bytes, body and include_content. This window is not the page's content: put_page with it would replace the whole page with this window, so edit through edit_page with edit_target, or read with include_content alone. get_page reads one window: cursor, then around_chunk_id, then lines, then bytes." });
   });
 
-  test('get_page tells callers up front: at most one window selector, context only with grep', () => {
+  test('lines beside bytes reads the lines window; an around_chunk_id not on the page falls back to the next selector', async () => {
+    const both = JSON.parse((await paths['mcp remote (http)']!('get_page', { slug: SLUG, ...SOL_GET_PAGE, lines: { from: 1, count: 200 }, bytes: { offset: 0, length: 40000 } })).text) as { window: { line_start: number; text: string }; window_selector: { applied: string; ignored: string[] } };
+    expect([both.window.line_start, both.window.text.includes(BODY_MARKER), both.window_selector.applied, both.window_selector.ignored]).toEqual([1, true, 'lines', ['bytes', 'body', 'include_content']]);
+    const stale = JSON.parse((await paths['mcp remote (http)']!('get_page', { slug: SLUG, around_chunk_id: 999_999, lines: { from: 1, count: 200 } })).text) as { window: { line_start: number }; window_selector: { applied: string; ignored: string[]; note: string } };
+    expect([stale.window.line_start, stale.window_selector.applied, stale.window_selector.ignored]).toEqual([1, 'lines', ['around_chunk_id']]);
+    expect(stale.window_selector.note).toBe('around_chunk_id 999999 is not on this page at its current revision, so this is the lines window. get_page reads one window: cursor, then around_chunk_id, then lines, then bytes.');
+    const alone = await paths['mcp remote (http)']!('get_page', { slug: SLUG, around_chunk_id: 999_999 });
+    expect(summary(alone)).toBe('revision_changed');
+  });
+
+  test('one selector reports nothing, and a malformed selector beside a valid one still refuses', async () => {
+    const one = JSON.parse((await paths['mcp remote (http)']!('get_page', { slug: SLUG, lines: { from: 1, count: 2 } })).text) as Record<string, unknown>;
+    expect(one.window_selector).toBeUndefined();
+    for (const [name, call] of Object.entries(paths)) {
+      expect([name, refusal(await call('get_page', { slug: SLUG, lines: { from: 0, count: 2 }, bytes: { offset: 0, length: 10 } }))]).toEqual([name, 'invalid_params']);
+      expect([name, refusal(await call('get_page', { slug: SLUG, body: 'none', lines: { from: 1, count: 2 }, bytes: { offset: 0, length: 10 } }))]).toEqual([name, 'invalid_params']);
+    }
+  });
+
+  test('get_page tells callers up front which window selector applies, and context only with grep', () => {
     const op = operationsByName.get_page!;
-    expect(op.description).toContain('Pass at most one window selector: lines, bytes, around_chunk_id or cursor (context only with grep)');
-    for (const k of ['lines', 'bytes', 'around_chunk_id', 'cursor']) expect(op.params[k]!.description).toContain('One window selector only');
+    expect(op.description).toContain('Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep)');
+    for (const k of ['lines', 'bytes', 'around_chunk_id', 'cursor']) expect(op.params[k]!.description).not.toContain('One window selector only');
     expect(op.params.context!.description).toContain('Applies only with grep');
   });
 
-  test('known_as_of beside read-view arguments refuses, naming each argument to drop, with a fix that keeps only recorded-time arguments', async () => {
-    const args = { slug: SLUG, ...SOL_GET_PAGE, known_as_of: '2026-10-01T12:00:00Z', max_bytes: 40000, view: 'read' };
+  test("GST-2214: Sol's recorded-time reads with every read-view argument filled read the page as recorded on every entry point, naming what was set aside", async () => {
+    await enableBeliefLedger(engine, 'default');
+    const at = new Date(Date.now() + 1000).toISOString();
+    await Bun.sleep(1100);
+    const args = { slug: SLUG, ...SOL_GET_PAGE, known_as_of: at, lines: { from: 1, count: 1 }, bytes: { offset: 0, length: 1 }, include_timeline_entries: true, max_bytes: 40000, view: 'read' };
+    const results: Record<string, string> = {};
     for (const [name, call] of Object.entries(paths)) {
       const out = await call('get_page', args);
-      expect([name, refusal(out)]).toEqual([name, 'invalid_params']);
-      expect(out.text).toContain('get_page: known_as_of does not combine with include_content');
+      results[name] = out.ok && out.text.includes(BODY_MARKER) && out.text.includes('"set_aside"') ? 'read' : `${summary(out)}: ${out.text.slice(0, 200)}`;
     }
-    expect((await paths['mcp remote (http)']!('get_page', args)).text).toContain('known_as_of does not combine with include_content, context_lines, max_bytes, view, outline_from.');
-    const remote = JSON.parse((await dispatchToolCall(engine, 'get_page', args, { remote: true, transport: 'http', sourceId: 'default' })).content[0]!.text) as { suggestion?: string };
-    expect(remote.suggestion).toContain('Drop `include_content`, `context_lines`, `max_bytes`, `view`, `outline_from` to read the page as recorded');
-    const local = await handleToolCall(engine, 'get_page', args).then(() => null, (e: { suggestion?: string; fix?: { mcp?: { tool: string; arguments: Record<string, unknown> } } }) => e);
-    expect(local?.suggestion).toContain('Drop --include-content, --context-lines, --max-bytes, --view, --outline-from to read the page as recorded');
-    expect((local as { fix?: { argv?: string[] } } | null)?.fix?.argv).toEqual(['gbrain', 'get', '--known-as-of', '2026-10-01T12:00:00Z', '--source-id', 'default', '--body', 'full', '--', SLUG]);
-    expect(local?.fix?.mcp).toEqual({ tool: 'get_page', arguments: { slug: SLUG, known_as_of: '2026-10-01T12:00:00Z', source_id: 'default', include_deleted: false, body: 'full' } });
-    const retried = await dispatchToolCall(engine, 'get_page', local!.fix!.mcp!.arguments, { remote: true, transport: 'http', sourceId: 'default' });
-    expect(retried.content[0]!.text).not.toContain('does not combine with');
+    expect(results).toEqual(Object.fromEntries(Object.keys(paths).map(k => [k, 'read'])));
+    const r = JSON.parse((await paths['mcp remote (http)']!('get_page', args)).text) as { known_as_of: string; window?: unknown; set_aside: Record<string, unknown> };
+    expect(r.known_as_of).toBe(at);
+    expect(r.window).toBeUndefined();
+    expect(r.set_aside).toEqual({ ignored: ['include_content', 'include_timeline_entries', 'lines', 'bytes', 'context_lines', 'max_bytes', 'view', 'outline_from'],
+      note: 'Read the whole page as recorded at known_as_of; ignored include_content, include_timeline_entries, lines, bytes, context_lines, max_bytes, view and outline_from, which read the current page. Drop known_as_of to read a window or view of the current page.' });
+    const plain = JSON.parse((await paths['mcp remote (http)']!('get_page', { slug: SLUG, known_as_of: at })).text) as Record<string, unknown>;
+    expect(plain.set_aside).toBeUndefined();
+    const { set_aside: _, ...served } = r;
+    expect(served as Record<string, unknown>).toEqual(plain);
+  });
+
+  test('GST-2214: a recorded-time read still refuses include_quarantined: true, which it would not honour', async () => {
+    await enableBeliefLedger(engine, 'default');
+    const at = new Date(Date.now() + 1000).toISOString();
+    await Bun.sleep(1100);
+    const out = await paths['mcp remote (http)']!('get_page', { slug: SLUG, known_as_of: at, include_quarantined: true, include_content: true });
+    expect([out.ok, summary(out), out.text.includes('get_page: known_as_of does not combine with include_quarantined.')]).toEqual([false, 'invalid_params', true]);
+    expect(out.text).not.toContain(BODY_MARKER);
+  });
+
+  test('GST-2214: traverse_graph with hops beside depth, link_type and direction walks the chain on every entry point, naming what was set aside', async () => {
+    const hops = [{ link_type: 'founded', toward: 'object' }];
+    const results: Record<string, string> = {};
+    for (const [name, call] of Object.entries(paths)) {
+      const sol = await call('traverse_graph', { slug: SLUG, depth: 1, link_type: 'founded', direction: 'both', hops, source_id: 'default', all_sources: false });
+      const chain = await call('traverse_graph', { slug: SLUG, hops, source_id: 'default', all_sources: false });
+      if (summary(sol) === 'not_registered') continue;
+      const { set_aside, ...rest } = sol.ok ? resultJson(sol) : {};
+      results[name] = sol.ok && chain.ok && JSON.stringify(rest) === JSON.stringify(resultJson(chain)) ? JSON.stringify(set_aside) : `${summary(sol)}: ${sol.text.slice(0, 200)}`;
+    }
+    const want = JSON.stringify({ ignored: ['depth', 'link_type', 'direction'],
+      note: 'Walked the hops chain; ignored depth, link_type and direction: each hop names its link type and direction (toward), and the chain length is the number of hops.' });
+    expect(results['mcp remote (http)']).toBe(want);
+    expect(results).toEqual(Object.fromEntries(Object.keys(results).map(k => [k, want])));
   });
 });
 
@@ -333,13 +393,6 @@ test('GST-927: the absence annotations sit only on optional params of read ops, 
 describe('GST-927: refusal fixes keep only arguments the target read takes', () => {
   const fixOf = (args: Record<string, unknown>) => handleToolCall(engine, 'get_page', args).then(() => null,
     (e: { message?: string; suggestion?: string; fix?: { argv?: string[]; mcp?: { arguments: Record<string, unknown> } } }) => e);
-
-  test('two selectors: the fix drops undeclared keys, and around_chunk_id kept first drops view: markdown', async () => {
-    const e = await fixOf({ slug: SLUG, around_chunk_id: 3, cursor: 'gpw1.x', view: 'markdown', json: true, stray: 'x' });
-    expect(e?.message).toContain('pass one window selector, not 2 (got around_chunk_id and cursor)');
-    expect(e?.fix?.mcp?.arguments).toEqual({ slug: SLUG, around_chunk_id: 3, body: 'window' });
-    expect(e?.fix?.argv).toEqual(['gbrain', 'get', '--around-chunk-id', '3', '--body', 'window', '--', SLUG]);
-  });
 
   test('known_as_of with body: window names body to drop, and the fix leaves body out', async () => {
     const e = await fixOf({ slug: SLUG, known_as_of: '2026-10-01T12:00:00Z', body: 'window' });

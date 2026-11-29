@@ -16,7 +16,9 @@
  *   - prices the call from CANONICAL_PRICING (`estimateChatCostUsd`),
  *     including cache_read/cache_write tokens at the provider's cache rates
  *     when the table carries them (Anthropic), falling back to the input
- *     rate otherwise. Unknown models record cost_usd = NULL (never a fake 0).
+ *     rate otherwise; the engine sink applies the operator's
+ *     `pricing.overrides` on top, as the budget meter does. Unknown models
+ *     record cost_usd = NULL (never a fake 0).
  *   - forwards the record to the registered sink FIRE-AND-FORGET. Accounting
  *     is strictly fail-open: a sink error (missing table pre-migration,
  *     closed engine, disk pressure) must never break a chat call.
@@ -34,9 +36,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
-import { priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
+import { overrideFor, priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { embeddedEngineInScope } from '../engine-scope.ts';
-import { isEmbeddedEngine } from '../embedded-engine.ts';
 import { engineKey } from '../engine-key.ts';
 
 export interface ChatUsageRecord {
@@ -106,16 +107,24 @@ export function withChatCallMeter<T>(meter: ChatCallMeter, fn: () => T): T {
  */
 interface SinkEntry { sink: ChatUsageSink; engine?: object }
 let _sinks: SinkEntry[] = [];
+/** An embedded engine's own sink, keyed by engineKey; never on the stack, and kept across reconnect() until it closes. */
+const _engineSinks = new WeakMap<object, ChatUsageSink>();
 
 /**
- * The sink a record goes to: in an embedded engine's scope, that engine's own (engine-scope.ts); otherwise the top
- * entry that is not an embedded engine's, so one brain's usage never lands in another's database.
+ * The sink a record goes to: in an embedded engine's scope, that engine's own (engine-scope.ts) or none once it
+ * closed; otherwise the top of the stack, which never holds an embedded engine, so one brain's usage never lands in
+ * another's database.
  */
 function sinkInScope(): ChatUsageSink | null {
   const scoped = embeddedEngineInScope();
-  const entry = scoped ? _sinks.findLast(e => e.engine !== undefined && engineKey(e.engine) === engineKey(scoped))
-    : _sinks.findLast(e => e.engine === undefined || !isEmbeddedEngine(e.engine));
-  return entry?.sink ?? null;
+  if (scoped) return _engineSinks.get(engineKey(scoped)) ?? null;
+  return _sinks.at(-1)?.sink ?? null;
+}
+
+/** Gives an engine opened from settings its own sink, off the process stack. Returns the handle its close calls. */
+export function registerEngineChatUsageSink(engine: object, sink: ChatUsageSink): () => void {
+  _engineSinks.set(engineKey(engine), sink);
+  return () => { _engineSinks.delete(engineKey(engine)); };
 }
 
 /** Register a usage sink, for `engine` when given. Returns an idempotent deregister handle. */
@@ -125,6 +134,11 @@ export function registerChatUsageSink(sink: ChatUsageSink, engine?: object): () 
   return () => {
     _sinks = _sinks.filter((e) => e !== entry);
   };
+}
+
+/** @internal exported for tests: how many sinks the process stack holds. */
+export function __chatUsageSinkCountForTests(): number {
+  return _sinks.length;
 }
 
 /**
@@ -221,16 +235,54 @@ export function recordChatUsage(input: {
   }
 }
 
+/** How long a sink reuses the `pricing.overrides` it read before reading config again. */
+export const CHAT_USAGE_OVERRIDES_TTL_MS = 60_000;
+/** How long an engine's close waits for ledger rows still being written; a stalled write never holds the close past it. */
+export const CHAT_USAGE_DRAIN_TIMEOUT_MS = 5_000;
+
 /**
  * Standard sink: INSERT into chat_usage_log via the engine's executeRaw.
  * Positional parameters only — no JSONB, no string-built SQL. Registered by
  * the engine factory (last engine created wins; multi-brain processes log
  * against the most recently created engine — documented best-effort).
+ *
+ * #10424: a model the operator priced with `pricing.overrides` is priced
+ * here the way the budget meter prices it (`priceFor`: the override wins,
+ * input and output tokens at its rates), so `get_usage` reports the spend
+ * the meter caps. The sink reads the overrides at most once per
+ * CHAT_USAGE_OVERRIDES_TTL_MS, never once per row; a failed read keeps the
+ * table price (or NULL) the record arrived with, and the next row reads again.
+ * Because a row waits for that read before its INSERT, the engine's close
+ * awaits `drain()` so a row recorded just before it still lands, for at most
+ * CHAT_USAGE_DRAIN_TIMEOUT_MS: a stalled write never holds the close.
  */
 export function makeEngineChatUsageSink(engine: {
   executeRaw: (sql: string, params?: unknown[]) => Promise<unknown>;
-}): ChatUsageSink {
-  return async (r: ChatUsageRecord): Promise<void> => {
+  getConfig?: (key: string) => Promise<string | null>;
+}): ChatUsageSink & { drain(timeoutMs?: number): Promise<void> } {
+  let cached: { overrides: Promise<PricingOverrides | undefined>; readAt: number } | null = null;
+  const pricingOverrides = (): Promise<PricingOverrides | undefined> => {
+    const getConfig = engine.getConfig;
+    if (!getConfig) return Promise.resolve(undefined);
+    const now = Date.now();
+    if (!cached || now - cached.readAt >= CHAT_USAGE_OVERRIDES_TTL_MS) {
+      const entry = {
+        readAt: now,
+        overrides: Promise.all([getConfig.call(engine, 'pricing.overrides'), import('../budget/budget-tracker.ts')])
+          .then(([raw, { parsePricingOverrides }]) => parsePricingOverrides(raw))
+          // silent-read-ok: a failed read prices nothing from overrides and is not cached, so the next row reads again
+          .catch(() => { if (cached === entry) cached = null; return undefined; }),
+      };
+      cached = entry;
+    }
+    return cached.overrides;
+  };
+  const pending = new Set<Promise<void>>();
+  const write = async (record: ChatUsageRecord): Promise<void> => {
+    const override = overrideFor(record.model, await pricingOverrides());
+    const r = override
+      ? { ...record, cost_usd: (record.input_tokens * override.input + record.output_tokens * override.output) / 1_000_000 }
+      : record;
     await engine.executeRaw(
       `INSERT INTO chat_usage_log
          (model, provider, phase, input_tokens, output_tokens,
@@ -248,4 +300,18 @@ export function makeEngineChatUsageSink(engine: {
       ],
     );
   };
+  const sink = (record: ChatUsageRecord): Promise<void> => {
+    const write$ = write(record);
+    pending.add(write$);
+    const settle = () => { pending.delete(write$); };
+    write$.then(settle, settle);
+    return write$;
+  };
+  const drain = async (timeoutMs = CHAT_USAGE_DRAIN_TIMEOUT_MS): Promise<void> => {
+    if (!pending.size) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((done) => { timer = setTimeout(done, timeoutMs); timer.unref?.(); });
+    try { await Promise.race([Promise.allSettled([...pending]), deadline]); } finally { clearTimeout(timer); }
+  };
+  return Object.assign(sink, { drain });
 }

@@ -128,6 +128,40 @@ only, and leaves unknown consent pending. References, assets, and scripts need
 separate owner approval; even their metadata is not an implicit disclosure.
 Private skills stay excluded from remote publication.
 
+A shared file under `skills/conventions/` has one copy for every skill that
+holds it, so changing it in one skill republishes it in the others. A
+publication that would give that file a wider audience, or another file class,
+in a skill that already holds it refuses `local_conflict` and writes nothing.
+This includes `import_skill_proposal` on the brain host. Keep the file's current
+audience and class, or fork it under the publishing skill's own directory.
+A remote editor's refusal names only the shared file, never the other skills
+that hold it.
+
+The same refusal applies when a skill that readers cannot see is the only one
+holding the file. A readers file in a skill with a narrower SKILL.md audience,
+or in a private skill, is not public, so publishing it through a public skill
+refuses. This includes a rewrite of a shared file that gives the hidden file to
+another, public skill, and an adoption batch that lists the hidden skill
+unchanged. Narrow the file's audience to match, or fork it. A new file that no
+skill held before publishes.
+
+That refusal's reason is `shared_file_hidden_holder`. A publication also
+refuses when a skill that holds the file narrows its own SKILL.md audience in
+it, and another skill in the same publication would show the file to the
+callers the holder stops showing it to. That refusal's reason is
+`shared_file_holder_narrowed`. Keep the holder's audience, or fork the file.
+Both reasons stay under the code `local_conflict`. A queued publication that is
+refused keeps its reason in the waiter's answer and in a replay.
+
+Paths are compared the way a case-insensitive checkout (macOS, Windows) stores
+them. A publication that adds a path differing only by letter case from a path
+another skill publishes, such as `skills/conventions/guide.md` next to
+`skills/conventions/Guide.md`, or a file inside a directory whose name folds to
+another skill's file, refuses `local_conflict` and writes nothing. Use the
+exact spelling the other skill publishes to share the file, or pick another
+name. A remote editor's refusal names only the path it proposed. A pack that
+already holds such a pair keeps publishing its other changes.
+
 Beyond the fresh-setup default, the owner approves a versioned policy through
 `set_skill_policy`, not through an editor's content update. For example, the
 following **MCP arguments** approve only prose and the tools used by the default
@@ -418,12 +452,13 @@ gbrain config set shared_skills.migration.enabled false
 ```
 
 The key is brain-level database config, so it applies to every machine that
-uses that database. From then on `gbrain apply-migrations` (including the
-`bun install` postinstall, `gbrain upgrade` and `gbrain post-upgrade`) skips
+uses that database. From then on `gbrain apply-migrations` (including
+`gbrain upgrade` and `gbrain post-upgrade`) skips
 v0.53.0 entirely: no inventory, no `shared_skills.migration.v1*` config
 writes, and the applied-migration re-check does not run. `gbrain
 apply-migrations --list` and `--dry-run` show it as `declined` with the key,
-`gbrain doctor` reports `minions_migration` ok with `declined: ['0.53.0']`,
+`gbrain doctor` reports `minions_migration` ok with `declined: ['0.53.0']`
+(`gbrain doctor --fast` cannot read the key and never lists v0.53.0 as not run),
 and `get_health.migrations.declined` lists it. An explicit `gbrain
 apply-migrations --migration 0.53.0` refuses with `migration_declined` (exit
 3) and the command that turns it back on instead of overriding the owner's
@@ -536,6 +571,22 @@ before parking existed) resumes with
 `gbrain apply-migrations --force-retry 0.53.0`, then
 `gbrain apply-migrations --migration 0.53.0 --yes`; the oversized source parks
 and the migration completes.
+
+A 0.53.0 migration wedged on a source conflict is reported by `gbrain doctor`,
+`gbrain apply-migrations --dry-run` and `post-upgrade`, each naming the sources
+in conflict, the code and the next step; ordinary commands say nothing about it
+once a newer migration has completed. Run
+`gbrain apply-migrations --migration 0.53.0 --dry-run --json` (it changes
+nothing) to see each source's state, then settle each conflict with the user.
+For `shared_skills_unmanifested` (skills in the source's `skills/` folder that no
+`skillpack.json` declares), declare the ones to share in a `skillpack.json` at
+the source's root, or keep the source out with
+`gbrain sources shared-skills <id> off`. Doctor stops warning once the preview
+has inspected every source and finds none in conflict; a source whose policy it
+could not read (a dropped database connection, for example) keeps the warning.
+Don't clear the wedge with `--force-retry` for this:
+the next `--yes` run would also publish each source's pending shared-skills
+content.
 
 ## Troubleshoot, leave, and recover
 

@@ -52,8 +52,9 @@ test('R8 places the allow-list explanatory paragraph under jobs work help', asyn
   expect(help.indexOf('unknown job names are rejected')).toBeLessThan(supervisorSynopsisAt);
 });
 
-test('R9 supervisor help does not advertise a worker-only flag', async () => {
+test('R9 supervisor help documents the environment-only allow-list and no worker-only flag (TD-P1-6)', async () => {
   const help = await captureHelp(['supervisor', '--help']);
   expect(help).not.toContain('--only');
-  expect(help).not.toContain('GBRAIN_WORKER_ONLY_NAMES');
+  expect(help).toContain('GBRAIN_WORKER_ONLY_NAMES');
+  expect(help).toContain('environment only');
 });

@@ -27,6 +27,29 @@ export function parseFlag(args: string[], flag: string): string | undefined {
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
 }
 
+/**
+ * TD-P1-1: the one `--flag value` / `--flag=value` reader for jobs flags that
+ * must not fail open. Absent returns undefined; a flag at the end of argv, an
+ * empty value or a flag-looking value throws `missing` (bounds check kept).
+ */
+export function parseFlagArgsValueAware(
+  args: string[],
+  flag: string,
+  missing = `${flag} requires a non-empty value`,
+): string | undefined {
+  const equalsPrefix = `${flag}=`;
+  const index = args.findIndex(arg => arg === flag || arg.startsWith(equalsPrefix));
+  if (index < 0) return undefined;
+  const token = args[index];
+  const raw = token.startsWith(equalsPrefix)
+    ? token.slice(equalsPrefix.length)
+    : index + 1 < args.length ? args[index + 1] : undefined;
+  if (raw === undefined || raw.trim() === '' || raw.trim().startsWith('--')) {
+    throw new Error(missing);
+  }
+  return raw;
+}
+
 export function hasFlag(args: string[], flag: string): boolean {
   return args.includes(flag);
 }

@@ -126,6 +126,14 @@ describe('#3943 — config get redacts sensitive values by default (--raw opts o
     expect(logs.join('\n')).not.toContain('pw3943');
   });
 
+  test('database_url whose password holds a raw @ prints no part of the password', async () => {
+    writeFileConfig({ engine: 'pglite', database_url: ['postgresql://user:pw', 'tail3943', 'host/db'].join('@') });
+    const { logs, exit } = await runGet({}, 'database_url');
+    expect(exit).toBeNull();
+    expect(logs).toContain('postgresql://***@host/db');
+    expect(logs.join('\n')).not.toContain('tail3943');
+  });
+
   test('--raw before the key still resolves the key and prints the verbatim secret', async () => {
     writeFileConfig({ engine: 'pglite', anthropic_api_key: 'sk-ant-test3943-raw-optout' });
     const { logs, exit } = await runGet({}, 'anthropic_api_key', { before: ['--raw'] });
@@ -180,5 +188,52 @@ describe('#5358 — config get resolves publish-gate keys the way the runtime ga
     const runtime = await withEnv({ GBRAIN_HOME: home }, () =>
       readPublishGate(stubEngine(db), loadConfig(), key as PublishGateKey, 'http'));
     expect(logs).toEqual([String(runtime)]);
+  });
+});
+
+describe('#7346 — config get and show redact secrets nested in an object value', () => {
+  // Value: protects=object-storage credentials never reach scrollback or agent transcripts through config get/show;
+  // fails_when=a nested camelCase secret (storage.secretAccessKey) prints in the clear; why_new=the #3943 pins cover
+  // only flat snake_case keys; seam=runConfig with a file-plane storage object; no_claim=redaction of --raw output.
+  const SECRET = 'minio-test7346-secret-value';
+  const KEY_ID = 'minio-test7346-key-id';
+  const storage = { backend: 's3', bucket: 'brain-files', endpoint: 'http://127.0.0.1:9000', accessKeyId: KEY_ID, secretAccessKey: SECRET };
+
+  async function runShow(): Promise<string> {
+    const logs: string[] = [];
+    const logSpy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await withEnv({ GBRAIN_HOME: home }, () => runConfig(stubEngine({}), ['show']));
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+    return logs.join('\n');
+  }
+
+  test('get storage masks the nested credentials and keeps the other fields', async () => {
+    writeFileConfig({ engine: 'pglite', storage });
+    const { logs, errs, exit } = await runGet({}, 'storage');
+    expect(exit).toBeNull();
+    const out = logs.join('\n');
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toContain(KEY_ID);
+    expect(errs.join('\n')).not.toContain(SECRET);
+    expect(JSON.parse(out)).toEqual({ ...storage, accessKeyId: '***', secretAccessKey: '***' });
+  });
+
+  test('get storage.secretAccessKey prints ***; --raw still prints the value', async () => {
+    writeFileConfig({ engine: 'pglite', storage });
+    expect((await runGet({}, 'storage.secretAccessKey')).logs).toEqual(['***']);
+    expect((await runGet({}, 'storage.secretAccessKey', { after: ['--raw'] })).logs).toEqual([SECRET]);
+  });
+
+  test('show masks the nested credentials', async () => {
+    writeFileConfig({ engine: 'pglite', storage });
+    const out = await runShow();
+    expect(out).toContain('brain-files');
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toContain(KEY_ID);
   });
 });

@@ -100,6 +100,17 @@
         ],
         "flagOnScopes": []
       },
+      "applyTransactionSettings#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
       "batchLoadEmotionalInputs#default": {
         "flagOffLanes": [
           "pool"
@@ -112,6 +123,28 @@
         "flagOnScopes": []
       },
       "batchLoadEmotionalInputs#slugs": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "clearCodeTraversalCache#allSources": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "clearCodeTraversalCache#sourceId": {
         "flagOffLanes": [
           "pool"
         ],
@@ -157,6 +190,32 @@
         ],
         "flagOnScopes": [
           "src-a"
+        ]
+      },
+      "countPagesBy#grouped+since+remote": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a"
+        ]
+      },
+      "countPagesBy#totals": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "*"
         ]
       },
       "countStaleChunks#default": {
@@ -290,11 +349,13 @@
       },
       "createVersion#default": {
         "flagOffLanes": [
+          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
+          "pool",
           "tx",
           "tx>sp"
         ],
@@ -359,12 +420,12 @@
       },
       "deletePages#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -591,6 +652,32 @@
           "pool"
         ],
         "flagOnScopes": []
+      },
+      "findPages#glob+types+sourceIds+remote": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
+      },
+      "findPages#name": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "*"
+        ]
       },
       "findTrajectory#default": {
         "flagOffLanes": [
@@ -973,7 +1060,29 @@
         ],
         "flagOnScopes": []
       },
+      "getCodeTraversalCache#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "getConfig#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "getConfigValues#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -1378,6 +1487,28 @@
         ],
         "flagOnScopes": []
       },
+      "getSource#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "getSourceStrictness#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "getStats#default": {
         "flagOffLanes": [
           "pool"
@@ -1652,6 +1783,17 @@
         ],
         "flagOnScopes": []
       },
+      "insertLocalWriterRow#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "invalidateContentDriftEmbeddings#default": {
         "flagOffLanes": [
           "pool",
@@ -1701,6 +1843,17 @@
         "flagOnLanes": [
           "pool",
           "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "isFolderRestricted#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
         ],
         "flagOnScopes": []
       },
@@ -1839,6 +1992,28 @@
         ],
         "flagOnScopes": []
       },
+      "listEnrichCandidates#owner-contact": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listEnrichCandidates#owner-contact-no-owner": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listEnrichCandidates#sourceId": {
         "flagOffLanes": [
           "pool"
@@ -1851,6 +2026,28 @@
         "flagOnScopes": []
       },
       "listEnrichCandidates#sourceIds+reenrich": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listEntityKeyRows#after": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listEntityKeyRows#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -1950,6 +2147,28 @@
         "flagOnScopes": []
       },
       "listFactsSince#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listFiles#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listFiles#page_slug": {
         "flagOffLanes": [
           "pool"
         ],
@@ -2205,6 +2424,17 @@
           "src-a,src-b"
         ]
       },
+      "listSourceLocalPaths#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listStaleChunks#default": {
         "flagOffLanes": [
           "pool"
@@ -2416,6 +2646,17 @@
         ],
         "flagOnScopes": []
       },
+      "lockSourceRow#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "markPagesAttendanceBlocked#default": {
         "flagOffLanes": [
           "pool"
@@ -2494,6 +2735,17 @@
         "flagOnScopes": []
       },
       "purgeDeletedPages#dryRun": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "putCodeTraversalCache#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -2593,6 +2845,61 @@
           "*"
         ]
       },
+      "readLedgerSource#batch": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "readLedgerSource#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "readLocalWriterRow#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "readLocalWriterRow#lock": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "readManagedModeRows#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "readPageSnapshot#default": {
         "flagOffLanes": [
           "pool"
@@ -2631,6 +2938,39 @@
         "flagOnScopes": [
           "src-a"
         ]
+      },
+      "readPersistenceBrainId#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "readSourceRow#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "readTransactionSettings#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
       },
       "refreshPageBody#default": {
         "flagOffLanes": [
@@ -2851,25 +3191,32 @@
       },
       "restorePage#default": {
         "flagOffLanes": [
+          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
+          "pool",
           "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "default"
+        ]
       },
       "restorePage#sourceId": {
         "flagOffLanes": [
+          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
           "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "revertToVersion#default": {
         "flagOffLanes": [
@@ -2892,6 +3239,34 @@
           "pool"
         ],
         "flagOnScopes": []
+      },
+      "sealChunks#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx",
+          "tx>sp"
+        ],
+        "flagOnScopes": [
+          "default"
+        ]
+      },
+      "sealChunks#expectedRevision": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx",
+          "tx>sp"
+        ],
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "searchKeyword#cjk": {
         "flagOffLanes": [
@@ -3550,16 +3925,18 @@
       }
     },
     "static": {
-      "callSites": 33,
+      "callSites": 36,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
         "countKeywordPages": 1,
+        "countPagesBy": 1,
         "countStaleChunks": 1,
         "countStaleFrontmatterKeyPages": 1,
         "countStalePagesForExtraction": 1,
         "findDuplicatePage": 1,
         "findDuplicatePages": 1,
+        "findPages": 1,
         "getAllSlugs": 1,
         "getBacklinks": 1,
         "getChunkPage": 1,
@@ -3580,7 +3957,7 @@
         "readPageSnapshot": 1,
         "readPageSnapshotsBatch": 1,
         "runVectorAttempt": 1,
-        "searchKeyword": 1,
+        "searchKeyword": 2,
         "searchKeywordChunks": 1,
         "searchKeywordPages": 1,
         "searchTitles": 1,
@@ -3590,47 +3967,120 @@
       "scoping": {
         "_searchKeywordCJK": "direct",
         "_upsertChunksOnce": "via:readPageSnapshot",
+        "abortPurgedStagings": "none",
+        "acquireCycleLock": "none",
         "activeEmbeddingColId": "none",
         "addCodeEdges": "none",
         "addLink": "none",
         "addLinksBatch": "none",
+        "addPageTagsById": "none",
+        "addPersistenceCounters": "none",
         "addSynthesisEvidence": "none",
         "addTag": "none",
         "addTakesBatch": "none",
         "addTimelineEntriesBatch": "none",
         "addTimelineEntry": "none",
+        "aliasCanonicalRefs": "none",
+        "aliasFanoutRead": "none",
         "allocateBodyOccurrenceIds": "none",
+        "applyDecideReviewQueue": "none",
+        "applyDecideSweepDeferred": "none",
         "applyForwardReferenceBootstrap": "none",
+        "applyIdentityDecisions": "none",
+        "applyTransactionSettings": "none",
+        "attachSourcePath": "none",
+        "autocommitSql": "none",
         "batchLoadEmotionalInputs": "none",
         "batchRetry": "none",
+        "beginSnapshotRead": "none",
+        "bumpSourcePurgeEpoch": "none",
+        "chunkRead": "none",
+        "clearChunkVectors": "none",
+        "clearCodeTraversalCache": "none",
+        "clearUnkeptChunkVectors": "none",
+        "cliReads": "none",
+        "closeOpenLoop": "none",
+        "compactTerminalIntent": "none",
+        "completeEffectRow": "none",
+        "completeWriteRow": "none",
+        "configRead": "none",
         "connRetry": "none",
         "connect": "none",
         "connectedDatabaseUrl": "none",
         "consolidateFact": "none",
+        "cosinesByChunkIds": "none",
         "countChunklessPagesWithContent": "direct",
+        "countFactFingerprintLeftovers": "none",
         "countKeywordPages": "direct",
+        "countLegacyDerivedPages": "none",
+        "countOnboardSignal": "none",
+        "countOpenLoopsByCounterpartyEmail": "none",
+        "countPagePurgeTombstones": "none",
+        "countPagesBy": "direct",
+        "countPendingTextChunks": "none",
+        "countPurgeFingerprintResidue": "none",
+        "countPurgeProbe": "none",
+        "countPurgeReviewRows": "none",
+        "countPurgeVersionsCarryingClaim": "none",
+        "countSearchVectorRows": "none",
+        "countSegmentedTimelinePages": "none",
         "countStaleChunks": "direct",
         "countStaleFrontmatterKeyPages": "direct",
         "countStalePagesForExtraction": "direct",
         "countStaleTakes": "none",
+        "countTimelineCommentMarkupRows": "none",
         "countUnconsolidatedFacts": "none",
+        "countUnscannedTrustRows": "none",
         "createSegmentedPageShell": "none",
         "createVersion": "none",
+        "dailyDecideSpend": "none",
+        "deactivateDerivedTakes": "none",
+        "decideConflictNoEntityCounts": "none",
+        "decideRead": "none",
+        "decideSlotUsage": "none",
+        "declarePersistence": "none",
         "deleteChunks": "none",
+        "deleteChunksExcept": "none",
         "deleteCodeEdgesForChunks": "none",
+        "deleteCycleLock": "none",
+        "deleteCycleLockIfStale": "none",
+        "deleteDecideState": "none",
         "deleteEvalCandidatesBefore": "none",
         "deleteFactsForPage": "none",
+        "deleteOpCheckpoint": "none",
+        "deleteOwnedLinks": "none",
         "deletePage": "none",
+        "deletePageViewDigests": "none",
         "deletePages": "none",
+        "deleteProjectionJob": "none",
+        "deletePurgeDecideProposals": "none",
+        "deletePurgeReviewProposals": "none",
+        "deletePurgeReviewQueue": "none",
+        "deletePurgeTakeProposals": "none",
+        "deletePurgedStagingParts": "none",
+        "deleteRewrittenSegmentDerivations": "none",
+        "deleteTakeRows": "none",
+        "deleteTimelineRows": "none",
+        "deleteUnkeptChunks": "none",
+        "deleteUnreferencedPurgedTexts": "none",
+        "directEngineSql": "none",
+        "directRawSql": "none",
         "disconnect": "none",
         "disconnectInternal": "none",
         "discoverOntologyDimensions": "none",
+        "endBeliefLifetime": "none",
+        "engineRead": "none",
         "engineSql": "none",
         "engineSqlOn": "none",
+        "engineSqlRead": "none",
+        "ensureDecideState": "none",
         "executeRaw": "none",
         "executeRawDirect": "none",
+        "expireDerivedFacts": "none",
         "expireFact": "none",
+        "expireMemoryProposals": "none",
         "explainVectorSearch": "via:runVectorAttempt",
+        "failEffectRow": "none",
         "findAnomalies": "none",
         "findByTitleFuzzy": "none",
         "findCandidateDuplicates": "none",
@@ -3638,8 +4088,13 @@
         "findDuplicatePages": "direct",
         "findOntologyConflicts": "none",
         "findOrphanPages": "none",
+        "findPages": "direct",
+        "findPurgeBlockedPublication": "none",
+        "findTakeId": "none",
+        "findTopologyChanges": "none",
         "findTrajectory": "none",
         "flipBodyGeneration": "none",
+        "generatedPagesIn": "none",
         "getAdjacencyBoosts": "none",
         "getAllConfig": "none",
         "getAllSlugs": "direct",
@@ -3650,12 +4105,18 @@
         "getCalleesOf": "none",
         "getCallersOf": "none",
         "getChunkPage": "direct",
+        "getChunkReuseRows": "none",
         "getChunkWindows": "direct",
         "getChunks": "direct",
         "getChunksWithEmbeddings": "none",
+        "getCodeTraversalCache": "none",
         "getConfig": "none",
+        "getConfigValues": "none",
         "getContentFlagsByPageIds": "none",
         "getContradictionCacheEntry": "none",
+        "getDecideCalibration": "none",
+        "getDecideProposal": "none",
+        "getDecideReviewProposal": "none",
         "getDreamVerdict": "none",
         "getEdgesByChunk": "none",
         "getEffectiveDates": "none",
@@ -3665,10 +4126,12 @@
         "getHealth": "via:countStalePagesForExtraction",
         "getIngestLog": "none",
         "getLastSeen": "none",
+        "getLatestCalibrationProfile": "none",
         "getLinks": "direct",
         "getOnThisDay": "none",
         "getOntology": "none",
         "getPage": "via:readPageSnapshot",
+        "getPageSealState": "none",
         "getPageTimestamps": "none",
         "getPoolDiagnostics": "none",
         "getRawData": "none",
@@ -3676,86 +4139,351 @@
         "getSalienceScores": "none",
         "getScorecard": "none",
         "getSince": "none",
+        "getSource": "none",
+        "getSourceStrictness": "none",
         "getStats": "none",
         "getTags": "none",
         "getTakeEmbeddings": "none",
         "getTimeline": "none",
         "getTimelineForDate": "none",
+        "getTrustProposal": "none",
         "getUnverifiedExtractionPageIds": "none",
         "getVersions": "none",
+        "getWorktreeBinding": "none",
+        "getWriteGateHoldRow": "none",
+        "hasBeliefEvents": "none",
+        "hasCompanyBrainReceipt": "none",
+        "hasDrainableProjectionJob": "none",
+        "hasExtractedEvents": "none",
+        "hasLabelledOnlyMember": "none",
+        "hasNotifierCoverage": "none",
+        "hasPersistenceTable": "none",
+        "hasSupersedeEdges": "none",
+        "hasUnsealedPages": "none",
+        "hasWithdrawnFenceClaim": "none",
+        "holdSchemaMigrationLock": "none",
         "initSchema": "none",
+        "insertBeliefEvents": "none",
+        "insertCalibrationProfile": "none",
+        "insertDecideCalibration": "none",
+        "insertDecideProposal": "none",
+        "insertDecideReceipts": "none",
+        "insertDecideReviewProposal": "none",
+        "insertDecideSpend": "none",
         "insertFact": "none",
+        "insertFactPurge": "none",
+        "insertFactWithdrawal": "none",
         "insertFacts": "none",
+        "insertHoldingPagePurges": "none",
+        "insertLocalWriterRow": "none",
+        "insertPublicationEffects": "none",
+        "insertPurgeEffects": "none",
+        "insertTakePurge": "none",
+        "insertTrustProposal": "none",
+        "insertWriteRequest": "none",
+        "installChunkEmbeddings": "none",
         "invalidateContentDriftEmbeddings": "none",
         "invalidateStaleSignatureEmbeddings": "none",
+        "invalidateWithdrawnPages": "none",
+        "isDeferredReplacementHeld": "none",
+        "isFactPurged": "none",
+        "isFolderRestricted": "none",
         "jitOffRead": "none",
         "keywordBoundedRead": "direct",
         "keywordStatementTimeoutSetting": "none",
+        "linkRead": "none",
+        "listAccessPolicySourceIds": "none",
+        "listAccessTokens": "none",
+        "listActiveAccessMembers": "none",
         "listActiveTakesForPages": "none",
         "listAllPageRefs": "none",
         "listAllSources": "none",
+        "listAmendmentsNotApplied": "none",
+        "listAwaitingMemoryProposals": "none",
+        "listBeliefEventsForPurgeProbe": "none",
         "listChunklessPagesWithContent": "direct",
+        "listClaimPendingSourceIds": "none",
         "listConfigKeys": "none",
+        "listCorePageRows": "none",
         "listCorpusSample": "direct",
+        "listCoveredSources": "none",
+        "listDecideCalibrations": "none",
+        "listDecideMixedModelDecisions": "none",
+        "listDecideProposalIds": "none",
+        "listDecideProposals": "none",
+        "listDecideProposedPairs": "none",
+        "listDecideReceiptStats": "none",
+        "listDecideReplayReceipts": "none",
+        "listDecideResolvedModels": "none",
+        "listDecideReviewProposalIds": "none",
+        "listDecideReviewProposals": "none",
+        "listDecideSpendBySlot": "none",
+        "listDerivedRows": "none",
+        "listDueDecideReviewQueue": "none",
+        "listDueDecideSweepDeferred": "none",
         "listEmbeddingStateRows": "direct",
         "listEnrichCandidates": "none",
+        "listEntityKeyRows": "none",
         "listEvalCandidates": "none",
         "listEvalCaptureFailures": "none",
+        "listExportPageKeys": "none",
+        "listExportWithdrawals": "none",
+        "listFactContextsForPurgeProbe": "none",
+        "listFactProvenance": "none",
         "listFactsByEntity": "none",
         "listFactsBySession": "none",
         "listFactsKeyset": "none",
         "listFactsSince": "none",
+        "listFiles": "none",
         "listFilesForPage": "none",
+        "listForcedCutSeqs": "none",
+        "listGuestSourceIds": "none",
+        "listHeldFenceCells": "none",
+        "listIdentityDecisions": "none",
         "listLinkSources": "direct",
+        "listLiveChunksByIds": "none",
+        "listLiveTakesByIds": "none",
+        "listManagedRootBindings": "none",
+        "listMemoryProposalRows": "none",
+        "listNearestFactsForPurge": "none",
+        "listOpenLoops": "none",
+        "listOwnerProposalRows": "none",
+        "listPageChangeReasons": "none",
+        "listPageGitEffectsForStrip": "none",
+        "listPageProseHits": "none",
+        "listPageRefsByIds": "none",
+        "listPageSourcePathsForPurge": "none",
+        "listPageTrustTiersByKey": "none",
         "listPages": "direct",
+        "listPendingCoreEditNotices": "none",
         "listPrefixSampledPages": "direct",
+        "listPrivateQueueHealth": "none",
+        "listPurgeEffects": "none",
+        "listPurgeProbeItems": "none",
+        "listPurgeStreamSlugs": "none",
+        "listPurgedPageRevisions": "none",
+        "listPurgedTakeRows": "none",
+        "listQueueWedgeCounts": "none",
+        "listRequestsHoldingStagings": "none",
+        "listRequestsRecordingReasons": "none",
+        "listRestrictedIdentityMembers": "none",
+        "listSegmentedPageBodies": "none",
+        "listSegmentedPages": "none",
+        "listSegmentedVersionBodies": "none",
+        "listSegmentedVersionsForPurge": "none",
+        "listSharedSkillPackRoots": "none",
+        "listSlotRows": "none",
+        "listSlugAliases": "none",
+        "listSourceLocalPaths": "none",
+        "listStaleChunkVectors": "none",
         "listStaleChunks": "direct",
         "listStaleFrontmatterKeyPages": "direct",
         "listStalePagesForExtraction": "direct",
         "listStaleTakes": "none",
+        "listStoredTimelineRowsOrdered": "none",
+        "listStuckActiveJobsByName": "none",
         "listSupersessions": "none",
+        "listSynopsisSourceIds": "none",
         "listTakes": "none",
+        "listTimelineOrphanPages": "none",
+        "listTrustProposals": "none",
+        "listTrustScanRows": "none",
+        "listValidTimeIdentities": "none",
+        "listVersionReasonWriters": "none",
+        "listVersionTrustTiers": "none",
+        "listVisibleBeliefLifetimes": "none",
+        "listWaitingByQueue": "none",
+        "listWriteGateHoldRows": "none",
+        "listWriteGateReceiptsFor": "none",
+        "livePageIdsAt": "none",
         "loadContradictionsTrend": "none",
+        "loadPurgeTarget": "none",
+        "lockEffectClaimRow": "none",
+        "lockEffectGuard": "none",
+        "lockEmbeddingSwitch": "none",
+        "lockLivePagesByKey": "none",
         "lockPageKeys": "none",
+        "lockPersistenceCounters": "none",
+        "lockRegisteredSourceIds": "none",
+        "lockSourceRow": "none",
+        "lockWriteRequest": "none",
+        "lockWriteRequestsById": "none",
         "logEvalCandidate": "none",
         "logEvalCaptureFailure": "none",
         "logIngest": "none",
+        "markBeliefCommits": "none",
+        "markNeedsRederive": "none",
         "markPagesAttendanceBlocked": "none",
         "markPagesExtractedBatch": "none",
+        "matchTakeRows": "none",
         "mergeOntologyFact": "none",
         "migrateFactsToCanonical": "none",
+        "moveChunkIndexes": "none",
+        "normalizeFenceLines": "none",
         "onCheckout": "none",
         "openBodyStaging": "none",
+        "openPageEmbeddingHold": "none",
+        "ownRawRead": "none",
+        "ownerOnlyMarkTriggers": "none",
+        "pageAwaitsRederive": "none",
+        "pageCollapseFacts": "none",
+        "pagesLinkingTo": "none",
+        "pickValidTimeEdition": "none",
+        "preparationRead": "none",
+        "probePurgeDerivations": "none",
+        "pruneDecideReceipts": "none",
+        "pruneFrontmatterTags": "none",
+        "publicationJournalStore": "none",
+        "purgeCalibrationProfilesByWave": "none",
         "purgeDeletedPages": "none",
+        "purgeMemoryProposals": "none",
+        "purgeStaleAppliedCaptures": "none",
+        "putCodeTraversalCache": "none",
         "putContradictionCacheEntry": "none",
         "putDreamVerdict": "none",
         "putPage": "none",
         "putRawData": "none",
+        "queuePageProjectionJob": "none",
+        "readAccessMembers": "none",
+        "readAccessTokenWriteGrant": "none",
+        "readAdmissionRate": "none",
+        "readAdmissionSource": "none",
+        "readAudiencePrincipals": "none",
+        "readBeliefFactsById": "none",
+        "readBeliefHistoryRows": "none",
+        "readBeliefStateRows": "none",
+        "readBodyManifestMeta": "none",
+        "readBodyManifestOutline": "none",
+        "readBodyManifestRows": "none",
+        "readCapacityForecastInputs": "none",
+        "readChunkKeepState": "none",
+        "readChunkRowsFingerprint": "none",
+        "readCounterRows": "none",
+        "readCursorEdition": "none",
+        "readCycleLocks": "none",
+        "readDecideState": "none",
+        "readDeletePageRequest": "none",
+        "readEmbeddingCompletion": "none",
         "readEmbeddingStateCounts": "direct",
+        "readEntityAliasRows": "none",
+        "readEntityOpenLoops": "none",
+        "readExportPageRows": "none",
+        "readExportWithdrawalLedgerBytes": "none",
+        "readFenceOverlayRows": "none",
+        "readFieldUsageSamples": "none",
+        "readFolderAccess": "none",
+        "readHealthMemoClock": "none",
+        "readJournalLimitRows": "none",
+        "readLedgerSource": "none",
+        "readLinkContextMatches": "none",
+        "readLinkContextOriginPages": "none",
+        "readLinkTargetPages": "none",
+        "readLinkedMember": "none",
+        "readLiveMember": "none",
+        "readLivePageIdBySlug": "none",
+        "readLiveStoredBody": "none",
+        "readLocalWriterRow": "none",
+        "readManagedModeRows": "none",
         "readManifest": "none",
+        "readMaxTimelineEntryId": "none",
+        "readMayActFor": "none",
+        "readMemoryProposal": "none",
+        "readNotifierStatusRows": "none",
+        "readOAuthClientWriteGrant": "none",
+        "readOauthClient": "none",
+        "readOldestWaitingAge": "none",
+        "readOpCheckpointKeys": "none",
+        "readOpenBeliefLifetimes": "none",
+        "readOwnedLinks": "none",
+        "readOwnerHostBinding": "none",
+        "readOwnerOnlySourceConfig": "none",
+        "readOwnerOnlySourcesPresent": "none",
+        "readPageAliasRows": "none",
+        "readPageBodySizes": "none",
+        "readPageEmbeddingBudget": "none",
+        "readPageIndexingState": "none",
+        "readPageOrigin": "none",
         "readPageSnapshot": "direct",
         "readPageSnapshotsBatch": "direct",
+        "readPageTitle": "none",
+        "readPageTrustRows": "none",
+        "readPageVersionEdition": "none",
+        "readPendingProposalSummary": "none",
+        "readPersistenceBrainId": "none",
+        "readProjectionHead": "none",
+        "readProposalReviewRates": "none",
+        "readPurgeReceiptSourcePath": "none",
+        "readQueueDivergence": "none",
+        "readQueueHealthSignals": "none",
+        "readReflexLiveKeys": "none",
+        "readReflexPages": "none",
+        "readRequestEffects": "none",
+        "readRowTrustRows": "none",
+        "readScopeSourceConfigs": "none",
         "readSegmentDerivations": "none",
         "readSegmentTexts": "none",
+        "readSegmentedEmbedPage": "none",
+        "readSegmentedGateEvidence": "none",
+        "readSegmentedPageHead": "none",
+        "readSegmentedVersionBodyBytes": "none",
+        "readSourceIncarnation": "none",
+        "readSourceMembership": "none",
+        "readSourcePurgeEpoch": "none",
+        "readSourcePurgeFlags": "none",
+        "readSourceRow": "none",
+        "readSourceState": "none",
+        "readStoredBodyBytes": "none",
+        "readStoredConfigValue": "none",
         "readTransaction": "none",
+        "readTransactionSettings": "none",
+        "readTrustScanCeilings": "none",
+        "readTrustScanCursor": "none",
+        "readWedgeSignals": "none",
+        "readWithdrawalDiscovery": "none",
+        "readWorktreeManifest": "none",
+        "readWriteRequest": "none",
+        "readWriteRequestById": "none",
+        "readWriteRequestsByRequestIds": "none",
+        "readWriteVisibilityProbe": "none",
+        "readWriterAdminState": "none",
+        "readWriterSlugFence": "none",
+        "rearmLinksEffects": "none",
         "reconnect": "none",
+        "recordPageEmbeddingHold": "none",
+        "redactVersionChangeReasons": "none",
+        "refreshCycleLock": "none",
         "refreshPageBody": "none",
+        "refreshPageOrigin": "none",
         "registerBeforeDisconnect": "none",
         "relationalChainHop": "none",
         "relationalFanout": "none",
+        "releaseCycleLock": "none",
+        "releaseDeferredReplacementClaim": "none",
+        "releasePageEmbeddingLease": "none",
+        "releaseUnpublishedClaim": "none",
         "removeLink": "none",
         "removeLinksByPagesAndSource": "none",
         "removeTag": "none",
+        "removeTimelineRows": "none",
+        "renewDeferredReplacementClaim": "none",
+        "renewEffectClaim": "none",
+        "renewPageEmbeddingLease": "none",
+        "renewWriteClaim": "none",
+        "replaceDerivedAliases": "none",
         "replaceDerivedLinks": "none",
         "replaceDerivedLinksBatch": "none",
+        "replaceWantedLinkRows": "none",
+        "requireSynchronousCommit": "none",
+        "reservePageEmbedding": "none",
         "resolveAliases": "none",
+        "resolveCaseSensitiveAliases": "none",
         "resolveFactsEmbeddingCast": "none",
         "resolveSlugWithAlias": "none",
         "resolveSlugWithAliasDetailed": "none",
         "resolveSlugs": "none",
         "resolveSlugsByPaths": "none",
         "resolveTake": "none",
-        "restorePage": "none",
+        "restorePage": "via:getPage",
         "retireSegmentDerivations": "none",
         "revertToVersion": "none",
         "rewriteLinks": "none",
@@ -3763,33 +4491,61 @@
         "runMigration": "none",
         "runUnsafe": "none",
         "runVectorAttempt": "direct",
+        "sampleEffectiveDateSources": "none",
+        "sampleEffectiveDates": "none",
+        "sealChunks": "none",
+        "sealImportedPage": "none",
+        "sealSegmentedPage": "none",
         "searchKeyword": "direct",
         "searchKeywordChunks": "direct",
         "searchKeywordPages": "direct",
+        "searchRead": "none",
         "searchTakes": "none",
         "searchTakesVector": "none",
         "searchTitles": "direct",
         "searchVector": "direct",
         "setBodyStagingState": "none",
+        "setChunkerVersion": "none",
         "setConfig": "none",
+        "setDecideCalibrationRetired": "none",
+        "setEffectTransactionLimits": "none",
         "setEmotionalWeightBatch": "none",
         "setPageAliases": "none",
         "setPageEmbeddingSignature": "none",
+        "setProjectionChunkerVersion": "none",
+        "setPurgeProbeTimeout": "none",
+        "setPurgeVersionBody": "none",
+        "setWriteContext": "none",
+        "settlePageEmbeddingReservation": "none",
+        "shareLockWriteCredential": "none",
+        "sharedSkillPackTablePresent": "none",
+        "slugsEndingIn": "none",
+        "softDeleteDerivedPages": "none",
         "softDeletePage": "none",
         "softDeletePages": "none",
         "sql": "none",
         "stageManifestRows": "none",
         "stageSegmentChunks": "none",
         "stageSegmentTexts": "none",
+        "stampWriteClaim": "none",
+        "storeDecideQualification": "none",
+        "storeSegmentDerivationsIfLive": "none",
+        "storedTimelineRowsByPageIds": "none",
         "stripStaleFrontmatterKeys": "none",
         "sumStaleChunkChars": "none",
         "supersedeTake": "none",
+        "supersedingPageSlugs": "none",
         "sweepContradictionCache": "none",
         "sweepDreamVerdicts": "none",
         "sweepSegments": "none",
+        "takePageEmbeddingLease": "none",
+        "timelineBoundedRead": "none",
+        "timelineRead": "none",
         "transaction": "none",
         "transactionDirect": "none",
         "transactionOn": "none",
+        "transitionDecideProposal": "none",
+        "transitionDecideReviewProposal": "none",
         "traverseGraph": "none",
         "traversePaths": "none",
         "traversePathsDetailed": "none",
@@ -3799,14 +4555,28 @@
         "updateSourceConfig": "none",
         "updateTake": "none",
         "updateTakeEmbeddings": "none",
+        "updateTimelineDetails": "none",
         "upsertChunks": "via:_upsertChunksOnce",
+        "upsertDecideState": "none",
         "upsertEventProjection": "none",
         "upsertFile": "none",
+        "upsertOpenLoop": "none",
+        "upsertPagePurges": "none",
+        "upsertPageWriteGateReceipt": "none",
         "upsertSegmentDerivations": "none",
+        "upsertWriteGateHold": "none",
+        "upsertWriteGateReceipt": "none",
+        "vacuumPurgedTables": "none",
         "vectorIterativeScanSupported": "none",
         "withReservedConnection": "none",
         "withScopedReadTransaction": "none",
-        "writeContradictionsRun": "none"
+        "worktreeClaimStore": "none",
+        "writeContradictionsRun": "none",
+        "writeMiscRead": "none",
+        "writeMiscReads": "none",
+        "writeTextProjectionSeal": "none",
+        "writeTrustScanCursor": "none",
+        "writerAdminStore": "none"
       }
     }
   },

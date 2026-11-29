@@ -34,6 +34,8 @@ const DENY = '## Family deny-list\n| Slug pattern | Name |\n|---|---|\n| `unrela
 const DISPATCH_SLUG = 'notes/routed-softdel-dispatch';
 const STRIP_SLUG = 'notes/routed-softdel-strip';
 const GUARD_SLUG = 'notes/routed-softdel-guard';
+const CENTRAL_SLUG = 'notes/routed-softdel-central';
+const C4_CONTENT = '---\ntitle: C4\n---\n\nC4 PUT\n';
 const NOTE_BODY = 'NOTE BODY 1031';
 
 const root = mkdtempSync(join(tmpdir(), 'gbrain-d1-routed-softdel-'));
@@ -375,5 +377,35 @@ describe('routed put_page soft-deletes the default copy through the coordinator'
     expect(versionsAfter).toBe(versionsBefore + 1);
     expect(defaultRow).toEqual({ source_id: 'default', compiled_truth: NOTE_BODY, deleted: true });
     expect(liveDefault).toBeNull();
+  }, 180_000);
+
+  // TD-D1SD-HARDEN-1031 item 2: admission refuses the key centrally outside the routed tombstone shape
+  // (delete_page with the value true), for every authority, before anything is journaled.
+  test('case C4 admission refuses the tombstone key outside delete_page and any value but true', async () => {
+    const revision = await seedNote(CENTRAL_SLUG);
+    const versionsBefore = await versionCount(CENTRAL_SLUG);
+    const errors: string[] = [];
+    const attempts: Array<[boolean, { operation: string; params: Record<string, unknown> }]> = [
+      [false, { operation: 'put_page', params: { slug: CENTRAL_SLUG, content: C4_CONTENT, expected_revision: revision, [ROUTED_DEFAULT_TOMBSTONE_KEY]: true } }],
+      [true, { operation: 'put_page', params: { slug: CENTRAL_SLUG, content: C4_CONTENT, expected_revision: revision, [ROUTED_DEFAULT_TOMBSTONE_KEY]: true } }],
+      [false, { operation: 'delete_page', params: { slug: CENTRAL_SLUG, expected_revision: revision, [ROUTED_DEFAULT_TOMBSTONE_KEY]: 'yes' } }],
+    ];
+    for (const [remote, input] of attempts) {
+      try {
+        await submitPageMutation(context(remote), input);
+        errors.push('ok');
+      } catch (caught) {
+        errors.push(errorText(caught));
+      }
+    }
+    const slugRows = await rowsFor(CENTRAL_SLUG);
+    const defaultRow = slugRows.find(row => row.source_id === 'default') ?? null;
+    console.log(['RECEIPT case=C4', ...errors.map((e, i) => `attempt${i}=${JSON.stringify(e)}`)].join(' '));
+    for (const error of errors) {
+      expect(error).toMatch(/^invalid_params: /);
+      expect(error).toContain(ROUTED_DEFAULT_TOMBSTONE_KEY);
+    }
+    expect(await versionCount(CENTRAL_SLUG)).toBe(versionsBefore);
+    expect(defaultRow).toEqual({ source_id: 'default', compiled_truth: NOTE_BODY, deleted: false });
   }, 180_000);
 });

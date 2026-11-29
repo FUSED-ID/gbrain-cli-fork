@@ -11,19 +11,17 @@ import { loadConfig } from '../../core/config.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import { matchesAnyGlob, readMetafilePagesMode } from '../../core/sync.ts';
 import { isAnchorOwnedSyncPath } from '../../core/sync-anchor.ts';
+import { isReservedSkillBundlePath } from '../../core/skill-reserved-paths.ts';
 import { syncExcludePatterns } from '../../core/persistence/sync-discovery.ts';
 import { maintenanceAttribution } from '../../core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../../core/persistence/context.ts';
 import { opError } from '../../core/ops/contract.ts';
+import { assertSourceFilesystemActive } from '../../core/minions/source-filesystem.ts';
+import { currentJobSignal } from '../../core/minions/submission-authority.ts';
+import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
+import { underGitCheckout } from '../../core/git-remote.ts';
 
-/** Whether `dir` or any directory above it has a `.git` entry (read from the filesystem, no Git process). */
-function underGitCheckout(dir: string): boolean {
-  for (let current = dir; ; current = dirname(current)) {
-    if (existsSync(join(current, '.git'))) return true;
-    if (current === dirname(current)) return false;
-  }
-}
 
 /**
  * The registered root of a plain-directory source, or null when sync's Git path applies: a connector, a path override
@@ -57,27 +55,43 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
   return root;
 }
 
-/** Sync a plain-directory source by importing its files; a dry run counts them and writes nothing. */
+/**
+ * Sync a plain-directory source by importing its files; a dry run counts them and writes nothing. #8620: on a managed
+ * brain, reserved skill-bundle paths (the pack the 0.53.0 export installs) stay with the shared skill publisher, as in
+ * managed Git sync discovery, so the importer never refuses them and blocks the source.
+ */
 export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
   const exclude = await syncExcludePatterns(engine, opts.exclude);
   const empty = { fromCommit: null, toCommit: '', modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
   serr(`[sync] ${root} is a plain directory, not a Git checkout, so sync imports its files into source ${sourceId}; a file removed from it keeps its page.`);
-  const { runImport, collectSyncableFiles } = await import('../import.ts');
+  const { runImport, collectSyncableFiles, ImportAbortError } = await import('../import.ts');
   if (opts.dryRun) {
     const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine) })
-      .filter(abs => !matchesAnyGlob(relative(root, abs), exclude));
+      .map(abs => relative(root, abs)).filter(path => !matchesAnyGlob(path, exclude) && !(managed && isReservedSkillBundlePath(path)));
     slog(`Plain-directory dry run: ${files.length} file(s) would be imported from ${root}.`);
     return { ...empty, status: 'dry_run', added: files.length };
   }
   const keyless = loadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
-  const result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
-    { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden });
+  let result: Awaited<ReturnType<typeof runImport>>;
+  try {
+    result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
+      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
+    if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
+  } catch (error) {
+    // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).
+    assertSourceFilesystemActive(true);
+    if (!(error instanceof ImportAbortError) || !error.partialResult || !opts.signal?.aborted || currentJobSignal()?.aborted) throw error;
+    const partial = error.partialResult;
+    return buildPartialResult({ fromCommit: null, toCommit: '', filesImported: partial.imported, pagesAffected: [], chunksCreated: partial.chunksCreated,
+      added: partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
+  }
   if (result.errors > 0) return { ...empty, status: 'blocked_by_failures', added: result.imported, chunksCreated: result.chunksCreated, failedFiles: result.errors };
   // A managed brain fences source checkpoints to coordinated writers; the classic import stamps last_sync_at itself.
   if (managed) {
     const attribution = await maintenanceAttribution(engine);
     await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1', [sourceId]), attribution));
   }
-  return { ...empty, status: 'synced', added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}) };
+  return { ...empty, status: 'synced', added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
+    ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}) };
 }

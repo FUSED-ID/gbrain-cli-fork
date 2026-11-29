@@ -131,6 +131,7 @@ describe('put_page namespace (v0.15 subagent rule)', () => {
           getConfig: async () => null,
           getPage: async (slug: string) => { readSlug = slug; return page; },
           getTags: async () => [],
+          readPageTrustRows: async () => [],
           executeRaw: async (_sql: string, params: unknown[]) =>
             params[1] === 'people/zz-probe' ? [{ slug: 'people/zz-probe' }] : [],
         } as unknown as BrainEngine;

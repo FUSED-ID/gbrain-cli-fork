@@ -65,6 +65,7 @@ import { readTaintInputs, derivedWriteTrust, recordTaintEdges } from '../trust/t
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, mergeGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
 import { commitExtractionPlan, planExtraction, readPageWatermark, type InputTruncated } from '../extraction-watermark.ts';
+import { offRulePage } from '../rules/admission.ts';
 
 // The notability-filter vocabulary lives in notability-filter.ts; re-exported for existing importers.
 export { NOTABILITY_FILTERS, coerceNotabilityFilter, type FactNotabilityFilter } from './notability-filter.ts';
@@ -740,6 +741,9 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
   /** A DB-only insert: one attributed transaction at the derived tier, gated, with input edges for a new row. */
   const insertDerivedFact = (newFact: NewFact) => maintenanceTransaction(ctx.engine, tx =>
     applyGateDecision(tx, decideFact(newFact, newFact.entity_slug ?? null, { ...newFact }), { table: 'facts', sourceId: ctx.sourceId }, async () => {
+      await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR SHARE', [ctx.sourceId]);
+      const { isFactWithdrawn } = await import('./withdrawal.ts');
+      if (await isFactWithdrawn(tx, ctx.sourceId, null, newFact.fact, newFact.entity_slug ?? null)) { countWithdrawnSkip(counts); return null; }
       const result = await tx.insertFact(newFact, { source_id: ctx.sourceId }); // gbrain-allow-direct-insert: the facts backstop's DB-only fallbacks (unparented / thin-client facts, stub-guard or unresolvable targets, a declined fence lane)
       counts.fact_ids.push(result.id);
       if (result.status === 'inserted') counts.inserted += 1;
@@ -757,6 +761,50 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
     return { keep: decisions.map(d => d.action === 'insert'), keptFacts: facts.flatMap((fact, i) => decisions[i].action === 'insert' ? [{ ...fact, gate: decisions[i] }] : []) };
   };
   return { insertDerivedFact, gateGroup, write_gate };
+}
+
+/** GBRA-215: what the read-only check of one extracted claim against saved facts found. */
+export type SavedFactCheck =
+  | { verdict: 'withdrawn' }
+  | { verdict: 'duplicate'; id: number }
+  | { verdict: 'new'; samePageShadow?: { id: number; score: number } };
+
+/**
+ * The extract phase's per-claim check: a withdrawn claim is never re-written (B-10; the fence writer rechecks under its page lock); an
+ * exact or, with an embedding, cosine duplicate of a saved fact is that fact (correct per Codex Q7: fence rows have no
+ * embeddings; FS lock + sync invariant means DB == fence at write time). cosineVerdict: the model's calibrated threshold
+ * for explicit lanes; capture lanes never drop by cosine (#5888). excludePrivate keeps a private row a restricted
+ * caller cannot read from deciding the outcome.
+ */
+export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: string,
+  f: { fact: string; kind: string; visibility: string; entity_slug: string | null; attributed_to?: NewFact['attributed_to'];
+    embedding?: Float32Array | null; embedding_model?: string | null; entity_inferred?: unknown },
+  opts: { source?: FactsBackstopCtx['source']; sessionId?: string | null; excludePrivate?: boolean } = {}): Promise<SavedFactCheck> {
+  const { isFactWithdrawn } = await import('./withdrawal.ts');
+  if (await isFactWithdrawn(engine, sourceId, f.visibility, f.fact, f.entity_slug)) return { verdict: 'withdrawn' };
+  const exact = await decideSingleFact(engine, sourceId, { entity_slug: f.entity_slug, fact: f.fact, kind: f.kind as never, visibility: f.visibility as never, attributed_to: f.attributed_to ?? null }, null,
+    undefined, undefined, opts.excludePrivate ? { excludePrivate: true } : {});
+  if (exact?.candidate?.id != null) return { verdict: 'duplicate', id: exact.candidate.id };
+  if (!f.entity_slug || !f.embedding || f.entity_inferred) return { verdict: 'new' };
+  const { cosineSimilarity } = await import('./classify.ts');
+  const candidates = await engine.findCandidateDuplicates(
+    sourceId,
+    f.entity_slug,
+    f.fact,
+    { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
+  );
+  let top: { row: typeof candidates[number]; score: number } | null = null;
+  for (const c of candidates) {
+    if (!c.embedding) continue;
+    const s = cosineSimilarity(f.embedding, c.embedding);
+    if (!top || s > top.score) top = { row: c, score: s };
+  }
+  if (!top) return { verdict: 'new' };
+  if (cosineVerdict(opts.source as never, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(engine, f.embedding_model, f.embedding.length)).threshold) === 'duplicate') {
+    return { verdict: 'duplicate', id: top.row.id };
+  }
+  return wouldDedupSamePage({ source: opts.source as never, sessionId: opts.sessionId ?? undefined, visibility: f.visibility as never }, top.row, top.score, f.fact)
+    ? { verdict: 'new', samePageShadow: { id: top.row.id, score: top.score } } : { verdict: 'new' };
 }
 
 /** The actual pipeline body — always runs inside a BudgetTracker scope (#4210). */
@@ -873,15 +921,15 @@ async function runPipelineBodyInner(
     // D4: notability filter applied post-extraction, pre-insert.
     if (filter === 'high-only' && f.notability !== 'high') continue;
 
-    const resolved = f.entity_slug
+    const resolved = offRulePage(f.entity_slug
       ? await resolveEntitySlugWithSource(ctx.engine, ctx.sourceId, f.entity_slug)
-      : null;
+      : null);
     const resolvedSlug = resolved?.source === 'fallback_slugify' ? null : resolved?.slug ?? null;
     const resolutionSource = resolved?.source ?? null;
 
-    // B-10: a withdrawn claim for this entity is never re-written; the
-    // fence writer rechecks under its page lock.
-    if (await isFactWithdrawn(ctx.engine, ctx.sourceId, visibility, f.fact, resolvedSlug)) { countWithdrawnSkip(counts); continue; }
+    // B-10: a claim withdrawn for this entity, at any visibility, is never
+    // re-written; the fence writer and the DB-only insert recheck under lock.
+    if (await isFactWithdrawn(ctx.engine, ctx.sourceId, null, f.fact, resolvedSlug)) { countWithdrawnSkip(counts); continue; }
 
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
@@ -889,8 +937,12 @@ async function runPipelineBodyInner(
     const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null }, null);
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
-      const candidates = await ctx.engine.findCandidateDuplicates(ctx.sourceId, resolvedSlug, f.fact,
-        { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true });
+      const candidates = await ctx.engine.findCandidateDuplicates(
+        ctx.sourceId,
+        resolvedSlug,
+        f.fact,
+        { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
+      );
       let top: { row: typeof candidates[number]; score: number } | null = null;
       for (const c of candidates) {
         if (!c.embedding) continue;
@@ -1011,8 +1063,8 @@ async function runPipelineBodyInner(
       visibility,
       confidence: f.confidence,
       // #4206: extractor-derived date wins; then the caller's event time
-      // (historical imports); then import time.
-      validFrom: factEventTime(f, ctx) ?? new Date(),
+      // (historical imports); otherwise unknown (#10288).
+      validFrom: factEventTime(f, ctx) ?? null,
       embedding: f.embedding ?? null,
       embedding_model: f.embedding_model ?? null, attributedTo: f.attributed_to ?? undefined,
       sessionId: f.source_session ?? null,
@@ -1033,7 +1085,7 @@ async function runPipelineBodyInner(
 
     const result = await writeFactsToFence(
       ctx.engine,
-      { sourceId: ctx.sourceId, localPath, slug, resolutionSource: groupResolutionSource },
+      { sourceId: ctx.sourceId, localPath, slug, resolutionSource: groupResolutionSource, automatic: true },
       keptFacts,
       derivation,
     );
@@ -1085,7 +1137,7 @@ async function runPipelineBodyInner(
       // didn't (null-localPath echo, or the write_through flag flipped
       // mid-pipeline across the config-cache TTL). Route the group to the
       // legacy DB-only path — never drop facts.
-      if (result.databaseOnlyReason !== 'url_clone' && result.databaseOnlyReason !== 'file_database_drift') warnOnce(
+      if (!result.databaseOnlyReason) warnOnce(
         'facts:fence-write-unexpected-fallback',
         `[facts] writeFactsToFence returned legacyFallback for slug=${slug} despite localPath being set — routing to DB-only inserts.`,
       );

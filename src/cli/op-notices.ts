@@ -12,7 +12,7 @@
  * until the count worsens or a new source or kind appears.
  */
 import { createHash } from 'node:crypto';
-import { cliRenderContext, renderNotice, type Notice } from '../core/agent-output.ts';
+import { cliRenderContext, renderAction, renderNotice, type Action, type Notice, type RenderedNotice } from '../core/agent-output.ts';
 import { renderCliNotices } from '../core/agent-markers.ts';
 import { isInteractive } from '../core/interaction.ts';
 import { admitAcrossCliCalls, processNoticeLedger, mutedNoticeCodes } from '../core/notice-ledger.ts';
@@ -48,6 +48,19 @@ export function captureRetrievalNotices(
 }
 
 /**
+ * #7192: `search|query --explain-target … --json` prints `{ results, explain_target }` so the diagnosis and its cause
+ * reach stdout (a bare array has nowhere to put them); a local run's fix renders as a command (next + argv).
+ * Without the flag, or when the run recorded no diagnosis, the rows stay a bare array.
+ */
+export function withExplainTargetJson(params: Record<string, unknown>, meta: Record<string, unknown> | null | undefined, doc: unknown): unknown {
+  const diag = params.explain_target ? meta?.explain_target as (Record<string, unknown> & { fix?: Action }) | undefined : undefined;
+  if (!diag || typeof diag !== 'object') return doc;
+  const { fix, ...rest } = diag;
+  const explain_target = fix && typeof fix === 'object' && 'why' in fix ? { ...rest, fix: renderAction(fix, cliRenderContext()) } : rest;
+  return Array.isArray(doc) ? { results: doc, explain_target } : { ...(doc as Record<string, unknown>), explain_target };
+}
+
+/**
  * GBRA-200: the degraded stamp on CLI output: a `--json` object gets a `degraded` key, everything else (human
  * output, a bare `--json` array) the one-line `[gbrain degraded: …]` marker on stderr. A clean result is unchanged.
  */
@@ -60,6 +73,17 @@ export function withDegradedStamp(result: unknown, json: boolean, stamp: Degrade
 /** The routed (thin-client) path: the server's stamp, or (an older server) the one its result and retrieval meta imply. */
 export function withRoutedDegradedStamp(op: string, result: unknown, meta: Record<string, unknown> | undefined, json: boolean): { result: unknown; stderr?: string } {
   return withDegradedStamp(result, json, (meta?.degraded as DegradedStamp | undefined) ?? degradedStampFor(op, result, meta, []));
+}
+
+/** G8: a read the live serve answered gets its degraded stamp and notices where a cold run puts them (applyCliOpNotices). */
+export function withDelegatedMeta(op: string, result: unknown, meta: Record<string, unknown>, json: boolean): { result: unknown; stderr?: string } {
+  const stamped = withRoutedDegradedStamp(op, result, meta, json);
+  const rendered = Array.isArray(meta.gbrain_notices) ? meta.gbrain_notices as RenderedNotice[] : [];
+  if (rendered.length === 0) return stamped;
+  const isObject = typeof stamped.result === 'object' && stamped.result !== null && !Array.isArray(stamped.result);
+  if (json && isObject) return { ...stamped, result: { ...(stamped.result as Record<string, unknown>), notices: rendered } };
+  const stderr = (stamped.stderr ?? '') + (renderCliNotices(rendered, { json: false, tty: isInteractive(), stdoutIsData: true }).stderr ?? '');
+  return stderr ? { result: stamped.result, stderr } : { result: stamped.result };
 }
 
 /**

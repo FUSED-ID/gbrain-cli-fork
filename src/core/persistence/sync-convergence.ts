@@ -33,6 +33,8 @@ import { importGroupReads, sliceReads } from './import-reads.ts';
 import { PAGE_PURGE_TOMBSTONES_SQL } from './page-purge.ts';
 import { WORKTREE_BINDING_SQL } from './ownership.ts';
 import { SOURCE_TRUST_CONFIG_SQL } from '../trust/channel.ts';
+import { SOURCE_PURGE_EPOCH_SQL } from '../reason-trailers.ts';
+import { readPrivateSourceSnapshot } from '../private-source-routing.ts';
 
 /** keep_db DB-wins writes one pass admits (design v3.2 §4, [estimated]); the rest are `keep_db_pending`. */
 export const KEEP_DB_PASS_CAP = 200;
@@ -42,7 +44,8 @@ export const SCREEN_CAP = 200;
 export type ConvergenceClassKey = SyncClass | 'in_flight' | 'keep_db_pending' | 'deletes_withheld';
 export interface ConvergenceSample { path: string; slug?: string; reason: string; action: SyncClassAction }
 /** Screens drift paths: `same` (the import would change nothing), `differs`, or `unknown` (it could not run). */
-export type ConvergenceScreen = (level: ShadowLevel, paths: ShadowPath[]) => Promise<Map<string, 'same' | 'differs' | 'unknown'>>;
+export type ConvergenceVerdicts = Map<string, 'same' | 'differs' | 'unknown'> & { privateSourceStamp?: string };
+export type ConvergenceScreen = (level: ShadowLevel, paths: ShadowPath[]) => Promise<ConvergenceVerdicts>;
 
 export interface ConvergenceReceipt {
   schema: 'convergence/1'; dry_run: true; source_id: string; pass_id: null; kind: ShadowLevel['kind']; kind_blockers: string[];
@@ -74,7 +77,7 @@ function reasonOf(entry: ShadowPath): string {
     case 'spelling': return 'origins differ only by case or separator';
     case 'delete': return 'file gone from the tree; the page has no database-only change';
     case 'delete_drift': return 'file gone from the tree; the page changed in the database';
-    case 'deleted_edited': return `page deleted; file differs (${result.state})`;
+    case 'deleted_edited': return result.restored ? `page deleted; file restored (${result.state})` : `page deleted; file differs (${result.state})`;
     case 'dirty': return `working copy ${state.dirty ?? 'unknown'}`;
     case 'adopt': return 'the bytes are the attested publication';
     case 'reparse': return !state.record?.parserSame ? 'parser or schema pack changed' : !state.page?.originMatches ? 'origin changed' : 'full re-import';
@@ -82,7 +85,7 @@ function reasonOf(entry: ShadowPath): string {
     case 'import': return state.page?.live ? 'file changed; the database has no unseen change' : 'new file';
     case 'legacy_unverified': return 'no import record; unchanged since the baseline';
     case 'keep_db': return 'keep_db prefix: the database wins on a clean committed file';
-    case 'drift': return `file and database both changed (side ${result.side})`;
+    case 'drift': return result.side === 'database' ? 'the database changed since the file was last imported (side database, re-screen asked for)' : `file and database both changed (side ${result.side})`;
     default: return result.cls;
   }
 }
@@ -185,8 +188,11 @@ export async function buildConvergenceReceipt(engine: BrainEngine, level: Shadow
   };
 }
 
-/** Plain reads every screened preparation repeats beside group-publish.ts's `preparationReads` set: the binding, the owner trust config and the purge tombstones. */
-const SCREEN_STABLE_READS = [WORKTREE_BINDING_SQL, SOURCE_TRUST_CONFIG_SQL, PAGE_PURGE_TOMBSTONES_SQL];
+/**
+ * Plain reads every screened preparation repeats beside group-publish.ts's `preparationReads` set: the binding, the owner
+ * trust config, the purge tombstones and the source's purge epoch (the key of the pass's reason-trailer scan, GBRA-217).
+ */
+const SCREEN_STABLE_READS = [WORKTREE_BINDING_SQL, SOURCE_TRUST_CONFIG_SQL, PAGE_PURGE_TOMBSTONES_SQL, SOURCE_PURGE_EPOCH_SQL];
 
 /**
  * The dry run's read-only `sameContentAtOrigin` (sync-run.ts): prepares each drift path's import as a screening request
@@ -200,8 +206,10 @@ export function readOnlySameContentScreen(engine: BrainEngine, context: ManagedS
   // One run for all of the screen's calls, so they share its Git top level (sync-prepare.ts `syncGitTopLevel`), read once.
   const runId = randomUUID();
   return async (level, paths) => {
-    const verdicts = new Map<string, 'same' | 'differs' | 'unknown'>();
+    const verdicts = new Map<string, 'same' | 'differs' | 'unknown'>() as ConvergenceVerdicts;
     const authority = await managedSyncAuthority(engine, context.sourceId, context.incarnation, context.root);
+    const privateSourceSnapshot = await readPrivateSourceSnapshot(engine);
+    verdicts.privateSourceStamp = privateSourceSnapshot.stamp;
     const committed = level.mode === 'committed' ? await readBlobs(level.gitRoot, [...new Set(paths.map(entry => entry.state.level!).filter(Boolean))], 8 * 1024 * 1024) : new Map<string, Buffer>();
     const pages = importGroupReads(engine, paths.flatMap(entry => entry.slug ? [{ slug: entry.slug, source_id: level.sourceId }] : []), { reread: true });
     const relative = (entry: ShadowPath) => level.scope ? entry.path.slice(level.scope.length + 1) : entry.path;
@@ -224,7 +232,7 @@ export function readOnlySameContentScreen(engine: BrainEngine, context: ManagedS
           processingOptions, ownerEpoch: String(context.binding.owner_epoch), syncAuthority: authority, cursorKey: `convergence-shadow:${level.sourceId}`, runId,
           slugMode: level.slugMode, index: 0, total: 1, from: level.baselineCommit, target: level.head, working: level.mode === 'working' };
         const prepared = await prepareManagedSyncMutation(reads, screeningRequest({ source_id: level.sourceId, source_incarnation: level.incarnation, slug: entry.slug,
-          page_id: entry.pageId, worktree_id: context.binding.worktree_id, authority: authority.writer, intent }), { engine: engine.kind } as never, undefined, { unsaved: true });
+          page_id: entry.pageId, worktree_id: context.binding.worktree_id, authority: authority.writer, intent }), { engine: engine.kind } as never, undefined, { unsaved: true, privateSourceSnapshot });
         verdicts.set(entry.path, (prepared.contentUnchanged === true || prepared.noop === true) && !prepared.file && prepared.observedRevision === entry.revision ? 'same' : 'differs');
       } catch {
         verdicts.set(entry.path, 'unknown');

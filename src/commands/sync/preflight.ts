@@ -7,7 +7,7 @@
  * phases drain.
  */
 import { existsSync, realpathSync } from 'fs';
-import { resolve as pathResolve, join } from 'path';
+import { dirname, resolve as pathResolve, join } from 'path';
 import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
@@ -403,14 +403,11 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
     const { recloneIfMissing, isOwnedClone, unownedHint } = await import(
       '../../core/sources-ops.ts'
     );
-    const cfgRows = await engine.executeRaw<{ local_path: string | null; config: unknown }>(
-      `SELECT local_path, config FROM sources WHERE id = $1`,
-      [opts.sourceId],
-    );
+    const sourceRow = await engine.getSource(opts.sourceId);
     const cfg =
-      typeof cfgRows[0]?.config === 'string'
-        ? (JSON.parse(cfgRows[0].config as string) as Record<string, unknown>)
-        : ((cfgRows[0]?.config ?? {}) as Record<string, unknown>);
+      typeof sourceRow?.config === 'string'
+        ? (JSON.parse(sourceRow.config as string) as Record<string, unknown>)
+        : ((sourceRow?.config ?? {}) as Record<string, unknown>);
     // #4899: EVERY caller that is not the `--all` fan-out passes no strategy —
     // the autopilot freshness lane (commands/autopilot.ts -> jobs.ts), the dream
     // cycle (core/cycle.ts), the MCP `sync` op (core/operations.ts) and the
@@ -437,7 +434,7 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
     if (remoteUrl) {
       const ownSrc = {
         id: opts.sourceId,
-        local_path: cfgRows[0]?.local_path ?? repoPath,
+        local_path: sourceRow?.local_path ?? repoPath,
         config: cfg,
       };
       const state = validateRepoState(repoPath, remoteUrl);
@@ -546,6 +543,11 @@ async function discoverSyncGitRoot(
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- repoPath is the operator-configured local sync repo (sync is localOnly) and '.git' is a constant name
     } else if (existsSync(join(repoPath, '.git'))) {
       throw err;
+    } else if (enclosingGitEntry(repoPath)) {
+      // GST-2767: a brain dir inside an unreadable repository (dubious ownership, a broken .git above it) must not get
+      // a nested repository of its own that shadows the outer one.
+      const entry = enclosingGitEntry(repoPath)!;
+      throw new Error(`${(err as Error).message} ${entry} sits above it and git cannot open it, so gbrain will not create a repository inside it: run git -C ${dirname(entry)} status to see why git refuses it, fix or remove it, then rerun the sync.`);
     } else {
       serr(`[gbrain] auto-recovery: git-initializing brain dir ${repoPath} (no git repo found).`);
       await gitAsync(repoPath, ['init', '--quiet']);
@@ -554,6 +556,13 @@ async function discoverSyncGitRoot(
     }
   }
   return gitContextRoot;
+}
+
+/** The `.git` entry a folder above `repoPath` (through any link in it) holds, or null. */
+function enclosingGitEntry(repoPath: string): string | null {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- repoPath is the operator-configured local sync repo and '.git' is a constant name
+  for (let at = dirname(realpathSync(repoPath)); dirname(at) !== at; at = dirname(at)) if (existsSync(join(at, '.git'))) return join(at, '.git');
+  return null;
 }
 
 /** Detached-HEAD / origin detection, the bookmark read, the git pull and HEAD (with the unborn-HEAD self-heal). */

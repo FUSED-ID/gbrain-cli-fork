@@ -21,13 +21,17 @@ import type { PageWriteOptions } from '../page-state/types.ts';
 import { moveSlugBindings, recordRenameAlias } from '../page-state/rename-alias.ts';
 import { segmentedRevertRefusal } from '../page-state/versions.ts';
 import { sanitizeText } from '../batch-rows.ts';
+import { assertPurgeAge } from '../engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion } from '../search/safe-chunks.ts';
-import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePagesFilterForCaller, privacyForCaller, callerReadersAllowedSql } from '../search/private-visibility.ts';
+import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePagesFilterForCaller, privacyForCaller, callerReadersAllowedSql, currentCallerAccess } from '../search/private-visibility.ts';
+import { validDateSql } from '../valid-time.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
 import { DELETE_BATCH_SIZE } from '../engine-constants.ts';
+import { derivedOriginPurgeHold, OWED_PURGE_OP } from '../persistence/derived-origin-hold.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
+import { HOLD_BIND_CTE } from './hold-binding.ts';
 import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
 import { compileRowNormalizer } from './normalize.ts';
@@ -39,6 +43,13 @@ import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fra
 import { frontmatterWhereFragment } from '../search/frontmatter-where.ts';
 import { quoteIdentifier, resolveWriteColumnFromConfigRows } from '../search/embedding-column.ts';
 import { pickCanonicalOrigin } from '../persistence/origin-guard.ts';
+import { withTrustKeep } from '../persistence/context.ts';
+import { scrubPurgedSlugs } from '../feedback/store.ts';
+import { scrubPurgedNameStores } from '../persistence/purge-name-stores.ts';
+import { pageSecretOccurrences, scrubPurgedSlugHolds, scrubPurgedSlugStores } from '../persistence/purge-slug-stores.ts';
+import { expireGonePageFacts } from '../facts/gone-page-facts.ts';
+import { guestSourceExclusionSql } from '../guests/derived.ts';
+import { EXACT_AUTHOR_MARK } from '../persistence/content-author-schema.ts';
 
 /**
  * PGLite can return zero rows from `INSERT ... ON CONFLICT DO UPDATE ...
@@ -167,7 +178,8 @@ export async function putPage(
     const sourceKind = page.source_kind ?? null;
     const sourceUri = page.source_uri ?? null;
     const ingestedVia = page.ingested_via ?? null;
-    const ingestedAt = (sourceKind || sourceUri || ingestedVia) ? new Date() : null;
+    const ingestedAt = (sourceKind || sourceUri || ingestedVia) ? sqlFragment`now()` : null;
+    const contentAuthor = page.content_author ?? null;
     // #5984: the contextual retrieval stamp, when the caller passes it, rides in this statement.
     const cr = opts?.contextualRetrieval && opts.contextualRetrieval.mode !== 'none' ? opts.contextualRetrieval : null;
     const crColumns = cr ? sqlFragment`, contextual_retrieval_mode, corpus_generation` : sqlFragment``;
@@ -175,10 +187,12 @@ export async function putPage(
     const crSet = cr ? sqlFragment`
         contextual_retrieval_mode = EXCLUDED.contextual_retrieval_mode,
         corpus_generation     = EXCLUDED.corpus_generation,` : sqlFragment``;
+    // A page created here takes over the quarantine holds that were waiting for its slug in the same statement (engine-sql/hold-binding.ts).
     // origin-guard-ok: both engines' putPage run assertOriginUnclaimed in this transaction first
     const { rows } = await exec.run(sqlFragment`
-      INSERT INTO pages (source_id, slug, type, page_kind, title, compiled_truth, timeline, frontmatter, content_hash, updated_at, effective_date, effective_date_source, import_filename, chunker_version, source_path, source_kind, source_uri, ingested_via, ingested_at${crColumns})
-      VALUES (${sourceId}, ${slug}, ${page.type}, ${pageKind}, ${sanitizeText(page.title)}, ${sanitizeText(page.compiled_truth)}, ${sanitizeText(page.timeline || '')}, ${jsonbParam(frontmatter)}, ${hash}, now(), ${effectiveDate}, ${effectiveDateSource}, ${importFilename}, ${chunkerVersion}::smallint, ${sourcePath}, ${sourceKind}, ${sourceUri}, ${ingestedVia}, ${ingestedAt}${crValues})
+      WITH ins AS (
+      INSERT INTO pages (source_id, slug, type, page_kind, title, compiled_truth, timeline, frontmatter, content_hash, updated_at, effective_date, effective_date_source, import_filename, chunker_version, source_path, source_kind, source_uri, ingested_via, ingested_at, content_author, content_author_hash${crColumns})
+      VALUES (${sourceId}, ${slug}, ${page.type}, ${pageKind}, ${sanitizeText(page.title)}, ${sanitizeText(page.compiled_truth)}, ${sanitizeText(page.timeline || '')}, ${jsonbParam(frontmatter)}, ${hash}, now(), ${effectiveDate}, ${effectiveDateSource}, ${importFilename}, ${chunkerVersion}::smallint, ${sourcePath}, ${sourceKind}, ${sourceUri}, ${ingestedVia}, ${ingestedAt}, ${contentAuthor || null}, ${contentAuthor ? hash : null}${crValues})
       ON CONFLICT (source_id, slug) DO UPDATE SET${crSet}
         type = EXCLUDED.type,
         page_kind = EXCLUDED.page_kind,
@@ -198,8 +212,13 @@ export async function putPage(
         source_kind           = COALESCE(EXCLUDED.source_kind,           pages.source_kind),
         source_uri            = COALESCE(EXCLUDED.source_uri,            pages.source_uri),
         ingested_via          = COALESCE(EXCLUDED.ingested_via,          pages.ingested_via),
-        ingested_at           = COALESCE(EXCLUDED.ingested_at,           pages.ingested_at)
+        ingested_at           = COALESCE(EXCLUDED.ingested_at,           pages.ingested_at),
+        -- GST-4056: this write declares its author (a NULL hash) or sets it exactly; the pages_content_author trigger settles it (content-author-schema.ts).
+        content_author        = ${contentAuthor}::text,
+        content_author_hash   = ${opts?.exactContentAuthor ? EXACT_AUTHOR_MARK : null}::text
       RETURNING knowledge_revision, text_projection_revision, id, source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash, created_at, updated_at, effective_date, effective_date_source, import_filename, source_kind, source_uri, ingested_via, ingested_at
+      ), ${HOLD_BIND_CTE}
+      SELECT * FROM ins
     `);
     if (rows.length === 0 && rereadOnEmptyReturning) {
       // The row WAS written; re-read instead of crashing in rowToPage(undefined).
@@ -217,9 +236,13 @@ export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourc
 
 /**
  * v0.41.19.0 — batch delete primitive. See BrainEngine.deletePages JSDoc.
- * Single SQL round-trip per call; caller is responsible for chunking input
- * to <= DELETE_BATCH_SIZE. RETURNING slug projects the actually-deleted set
- * so the caller can filter pagesAffected.
+ * Caller is responsible for chunking input to <= DELETE_BATCH_SIZE.
+ * RETURNING slug projects the actually-deleted set so the caller can filter
+ * pagesAffected. #9068: the rows that name a deleted page outside any foreign
+ * key (retrieval logs and ratings, the volunteer log, the gazetteer, captured
+ * eval slugs; #9146: the slug-keyed stores and the slug's write-gate holds) go
+ * in the same transaction, after the page row: a feedback write
+ * holding the row commits first and is scrubbed, and a later one finds no page.
  */
 export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { sourceId: string }): Promise<string[]> {
     if (slugs.length === 0) return [];
@@ -228,12 +251,23 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
         `deletePages: input size ${slugs.length} exceeds DELETE_BATCH_SIZE=${DELETE_BATCH_SIZE}. Caller must chunk.`,
       );
     }
-    const { rows } = await exec.run<{ slug: string }>(sqlFragment`
-      DELETE FROM pages
-       WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId}
-      RETURNING slug
-    `);
-    return rows.map(r => r.slug);
+    return exec.transaction(async (tx) => {
+      const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId}`);
+      const secrets = await pageSecretOccurrences(tx, candidates.map(r => r.id));
+      const { rows } = await tx.run<{ slug: string; id: number }>(sqlFragment`
+        DELETE FROM pages
+         WHERE slug = ANY(${slugs}::text[]) AND source_id = ${opts.sourceId}
+        RETURNING slug, id
+      `);
+      const deleted = rows.map(r => r.slug);
+      const gone = new Set(rows.map(r => Number(r.id)));
+      await scrubPurgedSlugs(tx, opts.sourceId, deleted);
+      await scrubPurgedNameStores(tx, opts.sourceId, deleted);
+      // The holds go first: an unbound hold finds the purged page through the rename record, which the slug stores' scrub removes.
+      await scrubPurgedSlugHolds(tx, opts.sourceId, rows.map(r => ({ slug: r.slug, id: Number(r.id) })));
+      await scrubPurgedSlugStores(tx, opts.sourceId, deleted, { secretOccurrences: secrets.filter(o => gone.has(Number(o.page_id))).map(o => o.id) });
+      return deleted;
+    });
   }
 
 /**
@@ -308,10 +342,16 @@ export async function softDeletePages(exec: SqlExecutor, slugs: string[], opts: 
 export async function restorePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string }): Promise<boolean> {
     const sourceId = opts?.sourceId;
     const sourceCondition = sourceId ? sqlFragment`AND source_id = ${sourceId}` : sqlFragment``;
+    // GST-2766: a restored page owes no purge; its owed-purge record goes in the same statement.
     const { rows } = await exec.run(sqlFragment`
-      UPDATE pages SET deleted_at = NULL, updated_at = now()
-      WHERE slug = ${slug} AND deleted_at IS NOT NULL ${sourceCondition}
-      RETURNING slug
+      WITH restored AS (
+        UPDATE pages SET deleted_at = NULL, updated_at = now()
+        WHERE slug = ${slug} AND deleted_at IS NOT NULL ${sourceCondition}
+        RETURNING id, slug
+      ), owed AS (
+        DELETE FROM op_checkpoints WHERE op = ${OWED_PURGE_OP} AND fingerprint IN (SELECT id::text FROM restored)
+      )
+      SELECT slug FROM restored
     `);
     return rows.length > 0;
   }
@@ -319,31 +359,39 @@ export async function restorePage(exec: SqlExecutor, slug: string, opts?: { sour
 export async function purgeDeletedPages(
   exec: SqlExecutor,
   olderThanHours: number,
-  opts?: { dryRun?: boolean; excludeIds?: number[] },
-): Promise<{ slugs: string[]; count: number; pages?: { slug: string; deleted_at: Date }[] }> {
-    // Clamp to non-negative integer; runaway purge protection. The DELETE
-    // cascades through content_chunks, page_links, chunk_relations via FKs.
-    const hours = Math.max(0, Math.floor(olderThanHours));
+  opts?: { dryRun?: boolean; excludeIds?: number[]; onlyIds?: number[] },
+): Promise<{ slugs: string[]; count: number; pages?: { slug: string; source_id: string; deleted_at: Date }[] }> {
+    // Refuse an age that is not a finite number of hours, 0 or more, before any statement runs: NaN, a negative
+    // number or ±Infinity used to clamp (or turn) into 0 hours and purge every tombstone. Every engine refuses the
+    // same inputs (engine-errors.ts PurgeAgeError). The DELETE cascades through content_chunks, page_links,
+    // chunk_relations via FKs.
+    assertPurgeAge(olderThanHours);
+    const hours = Math.floor(olderThanHours);
     // GBRA-130 A-49: tombstones the unmanaged belief-ledger expiry could not delete (or parked) stay for their own retry.
+    // #9653: `onlyIds` narrows the same statements to those pages (a concept rebuild's one tombstone).
+    const only = opts?.onlyIds ? sqlFragment` AND pages.id = ANY(${opts.onlyIds}::bigint[])` : sqlFragment``;
+    const onlyManifest = opts?.onlyIds ? sqlFragment` AND p.id = ANY(${opts.onlyIds}::bigint[])` : sqlFragment``;
     const excluded = opts?.excludeIds?.length ? sqlFragment`
-          AND NOT (pages.id = ANY(${opts.excludeIds}::bigint[]))` : sqlFragment``;
-    const excludedManifest = opts?.excludeIds?.length ? sqlFragment` AND NOT (p.id = ANY(${opts.excludeIds}::bigint[]))` : sqlFragment``;
+          AND NOT (pages.id = ANY(${opts.excludeIds}::bigint[]))${only}` : only;
+    const excludedManifest = opts?.excludeIds?.length ? sqlFragment` AND NOT (p.id = ANY(${opts.excludeIds}::bigint[]))${onlyManifest}` : onlyManifest;
     if (opts?.dryRun) {
       // SAME WHERE predicate as the DELETE below (same cutoff arithmetic,
       // same DB now() clock source) — only the verb differs, so preview and
       // purge agree modulo rows crossing the cutoff between statements.
-      const { rows } = await exec.run<{ slug: string; deleted_at: Date | string }>(sqlFragment`
-        SELECT slug, deleted_at FROM pages
+      const { rows } = await exec.run<{ slug: string; source_id: string; deleted_at: Date | string }>(sqlFragment`
+        SELECT slug, source_id, deleted_at FROM pages
         WHERE deleted_at IS NOT NULL
           AND deleted_at < now() - (${hours} || ' hours')::interval
           AND NOT EXISTS (SELECT 1 FROM op_checkpoints dg WHERE dg.op = 'sync-identity-downgrade' AND dg.fingerprint = pages.id::text
             AND dg.completed_keys->0->>'disposition' IS NULL AND pages.deleted_at = (dg.completed_keys->0->>'old_deleted_at')::timestamptz)
           AND ${trustedSql(atomRetirementPurgeHold('pages'))}
-          AND ${trustedSql(derivedRetirementPurgeHold('pages'))}${excluded}
+          AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
+          AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}
         ORDER BY deleted_at ASC, slug ASC
       `);
       const pages = rows.map((r) => ({
         slug: r.slug,
+        source_id: r.source_id,
         deleted_at: r.deleted_at instanceof Date ? r.deleted_at : new Date(r.deleted_at),
       }));
       return { slugs: pages.map((p) => p.slug), count: pages.length, pages };
@@ -353,7 +401,9 @@ export async function purgeDeletedPages(
       const { rows: texts } = await tx.run<{ source_id: string; sha: string }>(sqlFragment`
         SELECT DISTINCT m.source_id, encode(m.sha256, 'hex') AS sha FROM page_body_manifest m JOIN pages p ON p.id = m.page_id
         WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - (${hours} || ' hours')::interval${excludedManifest}`);
-      const { rows } = await tx.run<{ slug: string; source_id: string }>(sqlFragment`
+      const { rows: candidates } = await tx.run<{ id: number }>(sqlFragment`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - (${hours} || ' hours')::interval`);
+      const secrets = await pageSecretOccurrences(tx, candidates.map(r => r.id));
+      const { rows } = await tx.run<{ id: number; slug: string; source_id: string; deleted_at: string }>(sqlFragment`
         DELETE FROM pages
         WHERE deleted_at IS NOT NULL
           AND deleted_at < now() - (${hours} || ' hours')::interval
@@ -363,9 +413,14 @@ export async function purgeDeletedPages(
           -- #7013: a restorable re-extraction retirement waits out its hold (atomRetirementPurgeHold).
           AND ${trustedSql(atomRetirementPurgeHold('pages'))}
           -- GBRA-161: every derived retirement waits out its hold (derivedRetirementPurgeHold).
-          AND ${trustedSql(derivedRetirementPurgeHold('pages'))}${excluded}
-        RETURNING slug, source_id
+          AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
+          -- GST-2689: an origin whose derived pages could not be labelled private stays parked (derivedOriginPurgeHold).
+          AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}
+        RETURNING id, slug, source_id, deleted_at::text AS deleted_at
       `);
+      const gone = new Set(rows.map(r => Number(r.id)));
+      const goneSecrets = secrets.filter(o => gone.has(Number(o.page_id))).map(o => o.id);
+      await expireGonePageFacts(tx, rows);
       if (rows.length) await tx.run(sqlFragment`DELETE FROM page_body_stagings s USING unnest(${rows.map(r => r.source_id)}::text[], ${rows.map(r => r.slug)}::text[]) AS d(source_id, slug)
         WHERE s.source_id = d.source_id AND s.slug = d.slug`);
       if (texts.length) await tx.run(sqlFragment`DELETE FROM page_segment_texts t
@@ -373,8 +428,17 @@ export async function purgeDeletedPages(
         WHERE t.source_id = d.source_id AND t.sha256 = decode(d.sha, 'hex')
           AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id = t.source_id AND m.sha256 = t.sha256)
           AND NOT ${trustedSql(stagingNeedsTextSql('t'))}`);
+      const bySource = new Map<string, Array<{ slug: string; id: number; deletedAt: string }>>();
+      for (const r of rows) bySource.set(r.source_id, [...bySource.get(r.source_id) ?? [], { slug: r.slug, id: Number(r.id), deletedAt: r.deleted_at }]);
+      for (const [sourceId, purged] of bySource) {
+        const slugs = purged.map(p => p.slug);
+        await scrubPurgedSlugs(tx, sourceId, slugs);
+        await scrubPurgedNameStores(tx, sourceId, slugs);
+        await scrubPurgedSlugHolds(tx, sourceId, purged); // before the slug stores: their scrub removes the rename record the hold sweep reads
+        await scrubPurgedSlugStores(tx, sourceId, slugs, { secretOccurrences: goneSecrets });
+      }
       const slugs = rows.map((r) => r.slug);
-      return { slugs, count: slugs.length };
+      return { slugs, count: slugs.length, pages: rows.map(r => ({ slug: r.slug, source_id: r.source_id, deleted_at: new Date(r.deleted_at) })) };
     });
   }
 
@@ -482,7 +546,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
     // slugPrefix uses the (source_id, slug) UNIQUE btree index for range scans.
     // Escape LIKE metacharacters so the user prefix is treated as a literal.
     const slugPrefix = filters?.slugPrefix;
-    const slugCondition = slugPrefix
+    const slugCondition = slugPrefix && filters?.slugPrefixAlso?.length
+      ? sqlFragment`AND p.slug LIKE ANY(${[slugPrefix, ...filters.slugPrefixAlso].map(prefix => prefix.replace(/[\\%_]/g, (c) => '\\' + c) + '%')}::text[])`
+      : slugPrefix
       ? sqlFragment`AND p.slug LIKE ${slugPrefix.replace(/[\\%_]/g, (c) => '\\' + c) + '%'} ESCAPE '\\'`
       : sqlFragment``;
     // Search fallbacks must exclude before LIMIT: post-filtering can lose the
@@ -526,7 +592,10 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
     const columns = filters?.listColumnsOnly === true
       ? sqlFragment`p.id, p.source_id, p.slug, p.type, p.page_kind, p.title, p.created_at, p.updated_at, p.deleted_at,
           p.effective_date, p.effective_date_source, p.body_storage, p.body_bytes, ''::text AS compiled_truth, ''::text AS timeline, '{}'::jsonb AS frontmatter`
-      : sqlFragment`p.*`;
+      : filters?.omitBodies === true
+        ? sqlFragment`p.id, p.source_id, p.slug, p.type, p.page_kind, p.title, p.created_at, p.updated_at, p.deleted_at,
+          p.effective_date, p.effective_date_source, p.body_storage, p.body_bytes, ''::text AS compiled_truth, ''::text AS timeline, p.frontmatter`
+        : sqlFragment`p.*`;
       const { rows } = await exec.run(sqlFragment`
         SELECT ${columns}, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso FROM pages p
         ${tagJoin}
@@ -767,12 +836,20 @@ export async function resolveSlugs(
  * origin last resolved it. Their next extraction creates the edge
  * (src/core/wanted-links.ts).
  */
-const WANTED_ORIGIN_IS_STALE = sqlFragment`id IN (SELECT w.origin_page_id FROM wanted_links w
+/**
+ * #9295: `producers` limits the wanted rows to the producers the caller's sweep re-resolves. A body-only sweep cannot
+ * settle a frontmatter row, so counting one made the page stale after every sweep; the row stays unchecked and a
+ * frontmatter sweep still finds it.
+ */
+function wantedOriginIsStale(producers?: readonly string[]) {
+  const producer = producers ? sqlFragment` AND w.producer = ANY(${[...producers]}::text[])` : sqlFragment``;
+  return sqlFragment`id IN (SELECT w.origin_page_id FROM wanted_links w
       JOIN pages t ON t.source_id = w.target_source_id AND t.slug = w.target_ref AND t.deleted_at IS NULL
-      WHERE t.updated_at > w.checked_at
+      WHERE t.updated_at > w.checked_at${producer}
     UNION SELECT w.origin_page_id FROM wanted_links w
       JOIN pages t ON t.source_id = w.target_source_id AND regexp_replace(t.slug, '^.*/', '') = w.target_ref AND t.deleted_at IS NULL
-      WHERE w.ref_kind = 'name' AND t.updated_at > w.checked_at)`;
+      WHERE w.ref_kind = 'name' AND t.updated_at > w.checked_at${producer})`;
+}
 
 /**
  * GBRA-130 A-1: a page whose link extraction is held: its failure record is `held` at the page's current knowledge
@@ -783,6 +860,8 @@ function linkExtractionHeld(versionTs?: string) {
   return sqlFragment`COALESCE(links_extract_failure->>'state' = 'held' AND links_extract_failure->>'revision' = knowledge_revision::text${generation}, false)`;
 }
 
+type StaleOpts = { sourceId?: string; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[]; guests?: boolean };
+
 /**
  * Shared stale-for-extraction predicate. `attendance` narrows it by the #5761
  * marker: a page is attendance-blocked while its marker equals its current
@@ -790,18 +869,21 @@ function linkExtractionHeld(versionTs?: string) {
  * reconsidering blocked pages. `held` (GBRA-130 A-1) excludes or selects pages
  * whose link extraction is held (linkExtractionHeld); managed extraction excludes them.
  */
-function stalePagesWhere(opts?: { sourceId?: string; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only' }) {
+function stalePagesWhere(opts?: StaleOpts) {
+  const wanted = wantedOriginIsStale(opts?.wantedProducers);
   const version = opts?.versionTs
-    ? sqlFragment`(links_extracted_at IS NULL OR links_extracted_at < ${opts.versionTs}::timestamptz OR updated_at > links_extracted_at OR ${WANTED_ORIGIN_IS_STALE})`
-    : sqlFragment`(links_extracted_at IS NULL OR updated_at > links_extracted_at OR ${WANTED_ORIGIN_IS_STALE})`;
+    ? sqlFragment`(links_extracted_at IS NULL OR links_extracted_at < ${opts.versionTs}::timestamptz OR updated_at > links_extracted_at OR ${wanted})`
+    : sqlFragment`(links_extracted_at IS NULL OR updated_at > links_extracted_at OR ${wanted})`;
   const source = opts?.sourceId ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``;
   const attendance = opts?.attendance === 'exclude'
     ? sqlFragment` AND links_attendance_blocked_revision IS DISTINCT FROM knowledge_revision`
     : opts?.attendance === 'blocked' ? sqlFragment` AND links_attendance_blocked_revision = knowledge_revision` : sqlFragment``;
   const held = opts?.held === 'exclude' ? sqlFragment` AND NOT ${linkExtractionHeld(opts.versionTs)}`
     : opts?.held === 'only' ? sqlFragment` AND ${linkExtractionHeld(opts.versionTs)}` : sqlFragment``;
+  // GBRA-504: a guest page is never extracted (guests/derived.ts), so it is never stale; `guests: false` is the shape before the guest-notes migration.
+  const guests = opts?.guests === false ? sqlFragment`` : sqlFragment` AND ${trustedSql(guestSourceExclusionSql('extract', 'pages'))}`;
   // A quarantined page is hidden from search; it is neither re-extracted nor counted as stale.
-  return sqlFragment`deleted_at IS NULL AND ${trustedSql(quarantineFilterFragment('pages'))} AND ${version}${source}${attendance}${held}`;
+  return sqlFragment`deleted_at IS NULL AND ${trustedSql(quarantineFilterFragment('pages'))} AND ${version}${source}${attendance}${held}${guests}`;
 }
 
 /** The pages (unaliased `pages` rows) link extraction still owes work: stale, not attendance-blocked, not held (rank_entities' remote coverage). */
@@ -815,11 +897,12 @@ export function staleForExtractionSql(versionTs: string): SqlFragment {
  * `attendance: false` is the pre-v180 shape (no marker column: nothing is attendance-blocked). `held` (GBRA-130 A-1) also
  * excludes held pages from the stale count and counts them (`held: false` is the pre-v258 shape: nothing is held).
  */
-export function extractionLagStatement(opts: { sourceId?: string; versionTs: string; attendance: boolean; held?: boolean }): { text: string; params: unknown[] } {
+export function extractionLagStatement(opts: { sourceId?: string; versionTs: string; attendance: boolean; held?: boolean; guests?: boolean; wantedProducers?: readonly string[] }): { text: string; params: unknown[] } {
   const source = opts.sourceId ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``;
-  const stale = stalePagesWhere({ versionTs: opts.versionTs, ...(opts.attendance ? { attendance: 'exclude' as const } : {}), ...(opts.held ? { held: 'exclude' as const } : {}) });
-  const blocked = opts.attendance ? sqlFragment`count(*) FILTER (WHERE ${stalePagesWhere({ versionTs: opts.versionTs, attendance: 'blocked' })})::int` : sqlFragment`0`;
-  const held = opts.held ? sqlFragment`count(*) FILTER (WHERE ${stalePagesWhere({ versionTs: opts.versionTs, held: 'only' })})::int` : sqlFragment`0`;
+  const base = { versionTs: opts.versionTs, wantedProducers: opts.wantedProducers, guests: opts.guests };
+  const stale = stalePagesWhere({ ...base, ...(opts.attendance ? { attendance: 'exclude' as const } : {}), ...(opts.held ? { held: 'exclude' as const } : {}) });
+  const blocked = opts.attendance ? sqlFragment`count(*) FILTER (WHERE ${stalePagesWhere({ ...base, attendance: 'blocked' })})::int` : sqlFragment`0`;
+  const held = opts.held ? sqlFragment`count(*) FILTER (WHERE ${stalePagesWhere({ ...base, held: 'only' })})::int` : sqlFragment`0`;
   return renderFragment(sqlFragment`SELECT count(*)::int AS total, count(*) FILTER (WHERE ${stale})::int AS stale, ${blocked} AS attendance_blocked, ${held} AS held
     FROM pages WHERE deleted_at IS NULL AND ${trustedSql(quarantineFilterFragment('pages'))}${source}`);
 }
@@ -827,10 +910,10 @@ export function extractionLagStatement(opts: { sourceId?: string; versionTs: str
 /** GBRA-130 A-1: up to `limit` held pages with their failure code, oldest page first, for doctor's message. */
 export function heldLinkExtractionStatement(opts: { sourceId?: string; versionTs: string; limit: number }): { text: string; params: unknown[] } {
   return renderFragment(sqlFragment`SELECT slug, source_id, links_extract_failure->>'code' AS code FROM pages
-    WHERE ${stalePagesWhere({ sourceId: opts.sourceId, versionTs: opts.versionTs, held: 'only' })} ORDER BY id LIMIT ${opts.limit}`);
+    WHERE ${stalePagesWhere({ sourceId: opts.sourceId, versionTs: opts.versionTs, held: 'only', guests: false })} ORDER BY id LIMIT ${opts.limit}`);
 }
 
-export async function countStalePagesForExtraction(exec: ScopedRead, opts?: { sourceId?: string; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only' }): Promise<number> {
+export async function countStalePagesForExtraction(exec: ScopedRead, opts?: StaleOpts): Promise<number> {
     const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS count FROM pages WHERE ${stalePagesWhere(opts)}`);
     const { rows } = await exec.unsafe<{ count?: number }>(text, params);
     return Number(rows[0]?.count ?? 0);
@@ -842,6 +925,7 @@ export async function listStalePagesForExtraction(exec: ScopedRead, opts: {
   sourceId?: string;
   versionTs?: string;
   held?: 'exclude';
+  wantedProducers?: readonly string[];
 }): Promise<StalePageRow[]> {
     const afterClause = opts.afterPageId != null ? sqlFragment` AND id > ${opts.afterPageId}` : sqlFragment``;
     // #1768: project a deterministic full-µs UTC string alongside updated_at.
@@ -1014,6 +1098,24 @@ const PAGE_VERSION_METADATA_COLUMNS = trustedSql('pv.id, pv.page_id, pv.frontmat
 const PAGE_VERSION_SEGMENTED_COLUMNS = trustedSql('pv.body_storage, pv.body_generation, pv.body_bytes, pv.content_hash');
 
 /**
+ * GBRA-217: a snapshot's `replaced_because` as a reader may see it. A trusted reader gets the stored reason. A reader
+ * held to world-visible pages (`excludePrivate`) gets it only when the snapshot's successor is world-visible too (the
+ * next snapshot of the page, or the live page, which the caller's own page predicate checks) and the successor was not
+ * pruned (`successor_pruned`: its visibility can no longer be checked, so the reason is withheld). The successor is
+ * read over every snapshot of the page, never only the rows the reader may see. Shared by get_versions and get_page as_of.
+ * GBRA-286: a successor snapshot that names readers the caller does not meet (GBRA-218 readable_by) withholds it too.
+ */
+export function replacedBecauseSql(pv: string, excludePrivate: boolean): string {
+  if (!excludePrivate) return `${pv}.change_reason`;
+  return `CASE WHEN ${pv}.change_reason IS NULL OR COALESCE(${pv}.successor_pruned, false) THEN NULL
+    WHEN COALESCE((SELECT ${privateSnapshotFilterFragment('rb_next')} AND ${callerReadersAllowedSql('rb_next', 'snapshot')} FROM page_versions rb_next
+      WHERE rb_next.page_id = ${pv}.page_id AND rb_next.id > ${pv}.id ORDER BY rb_next.id LIMIT 1), true) THEN ${pv}.change_reason END`;
+}
+
+/** GBRA-217: each version's parsed valid time (the shared normaliser), so a timeline reads in one get_versions call. */
+const VERSION_VALID_TIME_COLUMNS = `${validDateSql("pv.frontmatter->>'valid_from'")} AS valid_from, ${validDateSql("pv.frontmatter->>'valid_until'")} AS valid_until`;
+
+/**
  * Newest first (`pv.id` breaks snapshot_at ties). Scope, privacy and
  * re-derivation (a page a purge hid) predicates sit in WHERE, so `limit`
  * bounds only rows the caller may read; `includeBody: false` never selects
@@ -1025,14 +1127,15 @@ export async function getVersions<B extends boolean = true>(
   opts?: GetVersionsOpts<B>,
 ): Promise<PageVersionRows<B>> {
     const privacy = opts?.excludePrivate
-      ? trustedSql(`AND ${privatePagesFilterForCaller('p')} AND ${callerReadersAllowedSql('pv', 'snapshot')} AND ${privacyForCaller('p', privateSnapshotFilterFragment('pv'))}`) : sqlFragment``;
+      ? trustedSql(`AND ${privatePagesFilterForCaller('p')} AND ${callerReadersAllowedSql('pv', 'snapshot')} AND ${privacyForCaller('p', privateSnapshotFilterFragment('pv'))}${currentCallerAccess().hidePrivate ? " AND NOT COALESCE(pv.frontmatter ? 'pinned_question', false)" : ''}`) : sqlFragment``;
     const scope = opts?.sourceIds && opts.sourceIds.length > 0
       ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
       : opts?.sourceId ? sqlFragment`AND p.source_id = ${opts.sourceId}` : sqlFragment``;
     const columns = opts?.includeBody === false ? PAGE_VERSION_METADATA_COLUMNS : PAGE_VERSION_COLUMNS;
     const limit = opts?.limit !== undefined ? sqlFragment`LIMIT ${opts.limit}` : sqlFragment``;
     const { rows } = await exec.run(sqlFragment`
-      SELECT ${columns}, ${PAGE_VERSION_SEGMENTED_COLUMNS} FROM page_versions pv
+      SELECT ${columns}, ${PAGE_VERSION_SEGMENTED_COLUMNS}, ${trustedSql(replacedBecauseSql('pv', opts?.excludePrivate === true))} AS replaced_because,
+        ${trustedSql(VERSION_VALID_TIME_COLUMNS)} FROM page_versions pv
       JOIN pages p ON p.id = pv.page_id
       WHERE p.slug = ${slug} ${scope}
         ${privacy} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
@@ -1095,8 +1198,13 @@ export async function revertToVersion(
  * sweep up same-slug rows in sources B/C/D. The move advances the page's
  * knowledge revision, so it first versions the page as it stood: page-at-time
  * (belief ledger W2) reads the body before the rename from that preimage.
+ *
+ * #9735: the move re-keys the page and the facts that name it and authors no text, so it runs under withTrustKeep:
+ * the page and every re-keyed fact keep their stored tier whatever tier the caller declared (the tier trigger counts
+ * pages.slug and facts.entity_slug as content). Every caller moves through here, so none has to remember it.
  */
-export async function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, newSlug: string, sourceId: string): Promise<number> {
+export function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, newSlug: string, sourceId: string): Promise<number> {
+  return withTrustKeep(tx, ['pages', 'facts'], async () => {
       const preimage = await tx.readPageSnapshot(oldSlug, { sourceId, includeDeleted: true });
       if (preimage) await createPageVersion(tx, oldSlug, sourceId, preimage);
       // origin-guard-ok: the moved row keeps its own origin and liveness, so it adds no claimant (#6948); callers that record a new path bind it with bindOrigin
@@ -1111,7 +1219,8 @@ export async function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: st
       // #3056: rows moved — a zero-row UPDATE does not throw, so the count is
       // the only way callers can see the no-op.
       return moved.length;
-  }
+  });
+}
 
 /**
  * Replace a page's frontmatter alias set under its page-key lock, inside the
@@ -1132,6 +1241,24 @@ export async function setPageAliases(
       await exec.executeRaw(`INSERT INTO page_aliases (source_id,alias_norm,slug)
         SELECT $1,a,$2 FROM unnest($3::text[]) AS a ON CONFLICT DO NOTHING`, [sourceId, slug, uniq]);
   }
+
+/** A derived alias row of one page (`origin` declared or subject, written by the mention pass). */
+export interface DerivedAliasRow { alias_norm: string; origin: string; case_sensitive: boolean; alias_text: string }
+
+/**
+ * Replace one page's derived alias rows (`origin` declared/subject) with `aliases`: delete the existing ones, insert
+ * the new set (an empty list only deletes). Frontmatter rows are untouched. Runs on the caller's transaction engine
+ * (the page import's, or `reindex --aliases`'s).
+ */
+export async function replaceDerivedAliases(exec: SqlExecutor, slug: string, sourceId: string, aliases: readonly DerivedAliasRow[]): Promise<void> {
+  await exec.executeRaw(`DELETE FROM page_aliases WHERE source_id = $1 AND slug = $2 AND origin IN ('declared','subject')`, [sourceId, slug]);
+  if (aliases.length) {
+    await exec.executeRaw(
+      `INSERT INTO page_aliases (source_id, alias_norm, slug, origin, case_sensitive, alias_text)
+       SELECT $1, a, $2, o, c::boolean, t FROM unnest($3::text[], $4::text[], $5::text[], $6::text[]) AS x(a, o, c, t) ON CONFLICT DO NOTHING`,
+      [sourceId, slug, aliases.map(a => a.alias_norm), aliases.map(a => a.origin), aliases.map(a => String(a.case_sensitive)), aliases.map(a => a.alias_text)]);
+  }
+}
 
 export async function resolveSlugWithAliasDetailed(
   exec: LegacyUnscopedRead,
@@ -1165,3 +1292,28 @@ export async function resolveSlugWithAliasDetailed(
       throw e;
     }
   }
+
+
+/** A live, unsegmented page's chunker version (`getPageSealState`; also the batched import read in persistence/import-reads.ts). */
+export const SAFE_FENCE_SQL = "SELECT chunker_version FROM pages WHERE id=$1 AND deleted_at IS NULL AND body_storage IS DISTINCT FROM 'segmented'";
+
+/**
+ * A live page's stored `chunker_version` by page id (null: it holds none), or null when the page is gone, deleted or
+ * stored segmented (its projection is built from its segments). The import compares it to the safe-chunk fence.
+ */
+export async function getPageSealState(exec: LegacyUnscopedRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
+  const [row] = await exec.executeRaw<{ chunker_version: number | null }>(SAFE_FENCE_SQL, [pageId]);
+  return row ?? null;
+}
+
+/**
+ * Record where a live page's file lives: set `source_path` and, when `sourceUri` is given and the page has none or
+ * differs, `source_uri`. A page already holding both writes nothing (a zero-row UPDATE would still fire the
+ * generation-clock trigger). The caller holds the origin claim (`assertOriginUnclaimed`) in the same transaction.
+ */
+export async function refreshPageOrigin(exec: SqlExecutor, slug: string, opts: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
+  // origin-guard-ok: the caller (import-file refreshSourcePath) runs assertOriginUnclaimed in the same savepoint
+  await exec.executeRaw(`UPDATE pages SET source_path = $1, source_uri = COALESCE($4::text, source_uri) WHERE source_id = $2 AND slug = $3
+        AND deleted_at IS NULL AND (source_path IS DISTINCT FROM $1 OR source_uri IS DISTINCT FROM COALESCE($4::text, source_uri))`,
+  [opts.sourcePath, opts.sourceId, slug, opts.sourceUri ?? null]);
+}

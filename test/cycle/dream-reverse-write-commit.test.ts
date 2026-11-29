@@ -33,6 +33,7 @@ const SOURCE = 'default';
 const IDEA = 'wiki/originals/ideas/alice-example-idea';
 const PLAN = 'wiki/originals/ideas/acme-example-plan';
 const SUMMARY = 'dream-cycle-summaries/2026-09-07';
+const MIRROR = 'source-b';
 
 interface Brain {
   engine: BrainEngine;
@@ -89,6 +90,8 @@ const lastCommitPaths = (b: Brain) => b.git('show', '--no-renames', '--name-only
 const dirty = (b: Brain) => b.git('status', '--porcelain', '--untracked-files=all');
 const filesUnder = (dir: string): string[] => !existsSync(dir) ? [] : readdirSync(dir, { recursive: true, withFileTypes: true })
   .filter(e => e.isFile() && e.name.endsWith('.md')).map(e => e.name);
+const setMirror = (engine: BrainEngine, sourceId: string, readOnly: boolean) =>
+  engine.executeRaw(`UPDATE sources SET config = $2::text::jsonb WHERE id = $1`, [sourceId, JSON.stringify(readOnly ? { mirror_read_only: true } : {})]);
 const failedHolds = (held: string[], slug: string) => held.filter(h => h.startsWith(`${slug} (write_through_failed`));
 
 function refuseCommits(b: Brain): void {
@@ -138,6 +141,35 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       });
     }, 180_000);
 
+    // Value: protects=#8087's root match in reverseWriteDreamRefs (a refused commit holds only the pages of the checkout that refused it);
+    // fails_when=the failure is matched to changes by relative path alone, so the same slug in another source's checkout is held and taken off
+    // the written count too; why_new=every other case here has one checkout (#8094); seam=none (two real checkouts, a pre-commit hook in one);
+    // no_claim=the hold token's text, which names the slug only.
+    test('a refused commit in one source\'s checkout holds only that source\'s page; the same slug in another checkout commits', async () => {
+      await withBrain(databaseUrl, 'git', async b => {
+        const other = `${b.root}-b`;
+        mkdirSync(other, { recursive: true });
+        const gitB = (...args: string[]) => execFileSync('git', ['-C', other, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+        gitB('init', '-q');
+        gitB('config', 'user.name', 'Example Writer');
+        gitB('config', 'user.email', 'writer@example.invalid');
+        writeFileSync(join(other, 'README.md'), '# source-b\n');
+        gitB('add', 'README.md');
+        gitB('commit', '-qm', 'init');
+        await b.engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['source-b', other]);
+        await importFromContent(b.engine, IDEA, page('Alice Example idea', 'The source-b copy of the idea.'), { noEmbed: true, sourceId: 'source-b' });
+        refuseCommits(b);
+        const headA = b.git('rev-parse', 'HEAD'), commitsB = Number(gitB('rev-list', '--count', 'HEAD'));
+        const held: string[] = [];
+        const written = await reverseWriteDreamRefs(b.engine, b.brainDir, [{ slug: IDEA, source_id: SOURCE }, { slug: IDEA, source_id: 'source-b' }],
+          { phase: 'synthesize', nativeSourceId: SOURCE, render: (p, tags) => serializePageToMarkdown(p, tags), held });
+        expect({ written, held: failedHolds(held, IDEA).length }).toEqual({ written: 1, held: 1 });
+        expect({ headA: b.git('rev-parse', 'HEAD'), dirtyA: dirty(b), fileA: existsSync(b.path(IDEA)) }).toEqual({ headA, dirtyA: '', fileA: false });
+        expect({ commitsB: Number(gitB('rev-list', '--count', 'HEAD')) - commitsB, pathsB: gitB('show', '--name-only', '--format=', 'HEAD'),
+          dirtyB: gitB('status', '--porcelain', '--untracked-files=all') }).toEqual({ commitsB: 1, pathsB: `${IDEA}.md`, dirtyB: '' });
+      });
+    }, 180_000);
+
     test('a checkout carrying a canonical owner marker commits through the named-paths-only path', async () => {
       await withBrain(databaseUrl, 'git', async b => {
         appendFileSync(join(b.root, '.git', 'info', 'exclude'), '.gbrain-owner.json\n');
@@ -173,6 +205,65 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       await withBrain(databaseUrl, 'plain', async b => {
         const result = await b.reverseWrite([IDEA]);
         expect({ written: result.written, held: result.held, file: existsSync(b.path(IDEA)) }).toEqual({ written: 1, held: [], file: true });
+      });
+    }, 180_000);
+
+    test('#8935: a read-only mirror gets no dream file and no commit, and the pages stay in the database', async () => {
+      await withBrain(databaseUrl, 'git', async b => {
+        await setMirror(b.engine, SOURCE, true);
+        const head = b.git('rev-parse', 'HEAD');
+        const result = await b.reverseWrite([IDEA, PLAN]);
+        const summary = await writeDreamPageFile(b.engine, b.brainDir, SUMMARY, SOURCE,
+          { nativeSourceId: SOURCE, markdown: serializePageToMarkdown((await b.engine.getPage(SUMMARY, { sourceId: SOURCE }))!, []) });
+        expect({ written: result.written, held: result.held, summary: summary.written, files: filesUnder(b.root), head: b.git('rev-parse', 'HEAD'), dirty: dirty(b) })
+          .toEqual({ written: 0, held: [], summary: false, files: ['README.md'], head, dirty: '' });
+        expect((await b.engine.getPage(PLAN, { sourceId: SOURCE }))?.title).toBe('Acme Example plan');
+      });
+    }, 180_000);
+
+    test('#8935: a read-only mirror keeps a tracked dream file as it is (no rewrite, no removal) until the source is writable again', async () => {
+      await withBrain(databaseUrl, 'git', async b => {
+        await b.reverseWrite([IDEA]);
+        const tracked = readFileSync(b.path(IDEA), 'utf8');
+        await importFromContent(b.engine, IDEA, page('Alice Example idea', 'A revision the dream made in the database.'), { noEmbed: true, sourceId: SOURCE });
+        await setMirror(b.engine, SOURCE, true);
+        const head = b.git('rev-parse', 'HEAD');
+        const rewrite = await b.reverseWrite([IDEA]);
+        const removal = await removeDreamPageFile(b.engine, b.brainDir, IDEA, SOURCE, SOURCE);
+        expect({ written: rewrite.written, held: rewrite.held, removed: removal.removed, bytes: existsSync(b.path(IDEA)) ? readFileSync(b.path(IDEA), 'utf8') : null, head: b.git('rev-parse', 'HEAD'), dirty: dirty(b) })
+          .toEqual({ written: 0, held: [], removed: false, bytes: tracked, head, dirty: '' });
+        await setMirror(b.engine, SOURCE, false);
+        expect({ written: (await b.reverseWrite([IDEA])).written, revised: readFileSync(b.path(IDEA), 'utf8').includes('A revision the dream made in the database.'), dirty: dirty(b) })
+          .toEqual({ written: 1, revised: true, dirty: '' });
+      });
+    }, 180_000);
+
+    test('#8935: a read-only mirror with no checkout gets nothing in the brain directory fallback, while a writable source in the same pass publishes', async () => {
+      await withBrain(databaseUrl, 'git', async b => {
+        await b.engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"mirror_read_only": true}'::jsonb)`, [MIRROR]);
+        await importFromContent(b.engine, IDEA, page('Alice Example mirror idea', 'Kept in the database only.'), { noEmbed: true, sourceId: MIRROR });
+        const held: string[] = [];
+        const written = await reverseWriteDreamRefs(b.engine, b.brainDir, [{ slug: IDEA, source_id: MIRROR }, { slug: PLAN, source_id: SOURCE }],
+          { phase: 'synthesize', nativeSourceId: SOURCE, render: (p, tags) => serializePageToMarkdown(p, tags), held });
+        expect({ written, held, fallback: existsSync(join(b.root, '.sources', MIRROR)), plan: existsSync(b.path(PLAN)), dirty: dirty(b) })
+          .toEqual({ written: 1, held: [], fallback: false, plan: true, dirty: '' });
+        expect((await b.engine.getPage(IDEA, { sourceId: MIRROR }))?.title).toBe('Alice Example mirror idea');
+      });
+    }, 180_000);
+
+    test('#8935: a writable source with no checkout gets no brain directory fallback file when that directory is a read-only mirror', async () => {
+      await withBrain(databaseUrl, 'git', async b => {
+        await setMirror(b.engine, SOURCE, true);
+        await b.engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [MIRROR]);
+        await importFromContent(b.engine, IDEA, page('Alice Example other idea', 'Kept in the database only.'), { noEmbed: true, sourceId: MIRROR });
+        const head = b.git('rev-parse', 'HEAD');
+        const held: string[] = [];
+        const written = await reverseWriteDreamRefs(b.engine, b.brainDir, [{ slug: IDEA, source_id: MIRROR }],
+          { phase: 'synthesize', nativeSourceId: SOURCE, render: (p, tags) => serializePageToMarkdown(p, tags), held });
+        const removal = await removeDreamPageFile(b.engine, b.brainDir, IDEA, MIRROR, SOURCE);
+        expect({ written, held, removed: removal.removed, fallback: existsSync(join(b.root, '.sources', MIRROR)), head: b.git('rev-parse', 'HEAD'), dirty: dirty(b) })
+          .toEqual({ written: 0, held: [], removed: false, fallback: false, head, dirty: '' });
+        expect((await b.engine.getPage(IDEA, { sourceId: MIRROR }))?.title).toBe('Alice Example other idea');
       });
     }, 180_000);
   });
