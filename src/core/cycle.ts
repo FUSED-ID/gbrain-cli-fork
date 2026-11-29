@@ -223,7 +223,7 @@ export const ALL_PHASES: CyclePhase[] = [
   // by default; LLM only when chat provider configured).
   'schema-suggest',
   // v0.26.5: hard-deletes soft-deleted pages and expired archived sources past
-  // the caller-supplied recovery window. Runs last so the rest of the cycle sees the
+  // the 72h recovery window. Runs last so the rest of the cycle sees the
   // recoverable set; the purge then drops what's expired.
   'purge',
 ];
@@ -1169,9 +1169,8 @@ interface SyncPhaseResult extends PhaseResult {
  * everything but name, so dream derives the source id up front and passes
  * it as opts.sourceId — landing the freshness stamp without changing
  * runCycle's stamp/lock semantics for legacy global callers (the
- * autopilot-global-maintenance handler runs the queued maintenance phase set
- * with a brainDir and MUST NOT stamp per-source freshness; see rejected PR
- * #2549).
+ * autopilot-global-maintenance handler runs MAINTENANCE_PHASES with a brainDir
+ * and MUST NOT stamp per-source freshness; see rejected PR #2549).
  */
 export async function resolveSourceForDir(
   engine: BrainEngine,
@@ -1716,7 +1715,7 @@ async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: Abor
  * v0.26.5 — purge phase. Hard-deletes:
  *  - source rows where `archived = true AND archive_expires_at <= now()`
  *    (paired with the cascade FK to `pages`, this also drops the source's pages)
- *  - page rows where `deleted_at` is older than the caller-supplied cutoff, except
+ *  - page rows where `deleted_at` is older than `purge.retention_hours` (default 72h), except
  *    managed sync tombstones with no live twin (#7130), which wait for `gbrain pages purge-deleted`
  *
  * Cascade on `pages` covers `content_chunks`, `page_links`, `chunk_relations`.
@@ -1782,7 +1781,7 @@ async function runPhasePurge(
     // oauth_client, v64) is reported and skipped instead of aborting the sweep.
     const purgeResult = await purgeExpiredSources(engine);
     const purgedSources = purgeResult.purged;
-    const retentionHours = await readPurgeRetentionHours(engine);
+    const retentionHours = await readPurgeRetentionHours(engine); // #7130: purge.retention_hours (default 72, never less)
     // #5405: coordinated on managed brains; #7130: `automatic` keeps managed sync tombstones with no live twin.
     const purgedPages = await purgeDeletedPagesCoordinated(engine, retentionHours, { automatic: true });
     const purgedClones = await purgeOrphanClones(retentionHours);
@@ -3073,7 +3072,7 @@ async function runCycleUnscoped(
 
     // ── Phase 9: purge (v0.26.5) ────────────────────────────────
     // Hard-delete soft-deleted pages and expired archived sources past the
-    // caller-supplied recovery window. Runs last so the rest of the cycle sees the
+    // 72h recovery window. Runs last so the rest of the cycle sees the
     // recoverable set; the purge then drops what's truly expired.
     if (phases.includes('purge')) {
       checkAborted(cycleSignal);

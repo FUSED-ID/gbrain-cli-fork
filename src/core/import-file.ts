@@ -915,6 +915,7 @@ export async function importFromContent(
       try {
         const { resolveActiveEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
         activeColName = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+
       } catch { /* keep the plane-agnostic wording */ }
     }
     throw decorateEmbeddingDimError(err, slug, activeColName);
