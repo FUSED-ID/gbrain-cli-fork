@@ -556,6 +556,10 @@ test('a deferred edit_page of a page the refresh changed ends revision_conflict 
 test('a deferred forget on a page the refresh changed ends revision_conflict and the fact stays active', () => each(async f => {
   f.push('alpha/people/alice-example.md', PERSON);
   expect((await refreshWorktree(f.engine, f.alpha)).status).toBe('completed');
+  // Fork P4: remember floors a world fact to private in a source that is not federated; this case means a world fact.
+  await f.engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  await f.engine.executeRaw(`UPDATE sources SET config = config || '{"federated": true}'::jsonb WHERE id = $1`, [f.alpha]);
+  await f.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   const remembered = await call(f, 'remember', { fact: 'alice-example likes coffee', entity: 'people/alice-example', provenance: 'test' });
   expect(remembered.isError).toBe(false);
   const [fact] = await f.engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact LIKE '%likes coffee%' AND expired_at IS NULL");

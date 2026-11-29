@@ -88,7 +88,11 @@ export const openFactClassSql = (f: string) => `(CASE WHEN ${unpagedFactSql(f)} 
  * or a widening (`before_state.visibility`) the owner rejected or undid: an owner's decision is never overridden.
  */
 export function openFactsReasonSql(f: string): string {
+  // Fork P4 floor (flooredClaimSql in facts/withdrawal.ts, sourceFloor in engine-sql/facts.ts): a missing, archived,
+  // non-federated or QM scope source never holds a world fact, so its private facts stay private.
   return `(CASE
+    WHEN NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = ${f}.source_id AND s.archived IS NOT TRUE
+        AND s.config->'federated' = 'true'::jsonb AND COALESCE(s.config->'qm_scope', 'false'::jsonb) <> 'true'::jsonb) THEN 'source_not_federated'
     WHEN ${f}.expired_at IS NOT NULL THEN 'expired'
     WHEN ${f}.superseded_by IS NOT NULL THEN 'superseded'
     WHEN ${f}.valid_until IS NOT NULL AND ${f}.valid_until <= now() THEN 'lapsed'
