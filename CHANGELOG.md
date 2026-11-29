@@ -1818,10 +1818,6 @@ The writer guards on pages, facts, takes, tags, timeline entries, aliases, sourc
 | A Git-canonical flag change by a role that RLS filters on `sources` | the strict-source count could drop to zero | refused |
 
 The migration replaces five function bodies. It changes no privileges and rewrites no data. Function owners and `search_path` settings stay the same.
-## Post-473 security carry
-
-- Commit 1a104187d carries @hono/node-server from 2.1.0 to 2.1.3 for GHSA-rmxm-3fg6-px4f.
-
 ## [0.60.473.0] - 2026-10-27
 
 **A change you stage while a write is finishing is no longer overwritten.**
