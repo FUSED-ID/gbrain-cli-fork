@@ -290,13 +290,11 @@
       },
       "createVersion#default": {
         "flagOffLanes": [
-          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
-          "pool",
           "tx",
           "tx>sp"
         ],
@@ -2853,32 +2851,25 @@
       },
       "restorePage#default": {
         "flagOffLanes": [
-          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
-        "flagOn": "scoped",
+        "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool",
           "tx"
         ],
-        "flagOnScopes": [
-          "default"
-        ]
+        "flagOnScopes": []
       },
       "restorePage#sourceId": {
         "flagOffLanes": [
-          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
-        "flagOn": "scoped",
+        "flagOn": "unscoped",
         "flagOnLanes": [
           "tx"
         ],
-        "flagOnScopes": [
-          "src-a"
-        ]
+        "flagOnScopes": []
       },
       "revertToVersion#default": {
         "flagOffLanes": [
@@ -3764,7 +3755,7 @@
         "resolveSlugs": "none",
         "resolveSlugsByPaths": "none",
         "resolveTake": "none",
-        "restorePage": "via:getPage",
+        "restorePage": "none",
         "retireSegmentDerivations": "none",
         "revertToVersion": "none",
         "rewriteLinks": "none",
