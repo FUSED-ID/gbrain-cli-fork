@@ -32,7 +32,6 @@ import type { PrivateSenders } from './ingest-tiers.ts';
 import { CredentialError } from '../creds/errors.ts';
 import { jsonbSafeJson, truncateUtf8 } from '../text-safe.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
-import type { PrivateSourceSnapshot } from '../private-source-routing.ts';
 
 export function myAddressSet(entry: CredentialEntry): Set<string> {
   const out = new Set<string>();
@@ -122,8 +121,6 @@ export interface GoogleSyncDeps {
   graceBackfillSeeded?: boolean;
   /** The source's private-senders list, loaded once per run before any write (ingest-tiers.ts). */
   privateSenders?: PrivateSenders | null;
-  /** D1 private-source inventory read once for this connector sweep. */
-  privateSourceSnapshot?: PrivateSourceSnapshot;
   /** #9389: rewrite each fetched Gmail body through gmail-redact.ts before anything reads it (`google.gmail.redact_credentials`). */
   redactCredentials?: boolean;
 }
@@ -234,10 +231,9 @@ export async function importRendered(
       sourceId: deps.sourceId,
       ...(activePack ? { activePack } : {}),
       content_author: `${CONNECTOR_AUTHOR_PREFIX}google`,
-      privateSourceSnapshot: deps.privateSourceSnapshot,
     };
     const result = databaseOnly
-      ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true, privateSourceSnapshot: deps.privateSourceSnapshot })
+      ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
       : await importFile(deps.engine, tmpPath, relPath, opts);
     if (result.status === 'error' || result.error) {
       throw new Error(result.error ?? `Import failed for ${relPath}`);
