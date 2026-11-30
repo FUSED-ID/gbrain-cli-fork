@@ -83,7 +83,8 @@ async function newSource(checkout = false) {
   const id = `s${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const root = checkout ? join(home, id) : null;
   if (root) { mkdirSync(root, { recursive: true }); execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main']); }
-  await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [id, root]);
+  // DEC-2: slug purge cases use a federated source so the tombstone stays world-visible.
+  await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{\"federated\":true}'::jsonb)", [id, root]);
   return { id, root };
 }
 /** A page stored under `stored`, as an older writer left it. */

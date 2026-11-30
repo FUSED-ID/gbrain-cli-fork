@@ -107,7 +107,8 @@ for (const kind of testBackends()) {
       else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
       __resetPrivateVisibilityCacheForTests();
       __resetHotMemoryCacheForTests();
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
+      // DEC-2: the audience-sharing assertion uses a federated source so the consent guard remains active.
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`, [SRC]);
       await addMember(engine, 'alice-example');
       await importFromContent(engine, ACME, '---\ntype: company\ntitle: Acme Example\n---\n# Acme Example\n\nAcme example builds harbor ledgers.', { sourceId: SRC });
       const c = await provider().registerClientManual('w1-qm-' + randomUUID().slice(0, 8), ['client_credentials'], 'read write', [], SRC);

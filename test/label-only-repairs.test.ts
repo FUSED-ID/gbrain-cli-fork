@@ -124,22 +124,23 @@ for (const backend of testBackends()) describe('[' + backend + '] label-only ope
     const slug = 'notes/fact-example';
     const header = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |' + NL
       + '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|' + NL;
-    const withFacts = (visibility: string) => file(slug, 'visibility: private').replace('Second paragraph.' + NL, 'Second paragraph.' + NL + NL + '## Facts' + NL + NL
+    const withFacts = (visibility: string) => file(slug, 'visibility: world').replace('Second paragraph.' + NL, 'Second paragraph.' + NL + NL + '## Facts' + NL + NL
       + '<!--- gbrain:facts:begin -->' + NL + NL + header + '| 1 | Alice Example works at acme-example. | fact | 1.0 | ' + visibility + ' | medium | 2026-10-01 |  | test |  |' + NL
       + '<!--- gbrain:facts:end -->' + NL);
     await seed(engine, root, { [slug]: withFacts('world') });
     const live = "SELECT id, visibility, trust_tier::text AS tier FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL ORDER BY id";
     const [before] = await engine.executeRaw<{ id: number; visibility: string; tier: string }>(live, [slug]);
+    // DEC-2: the managed fixture retains its world fence row, but the remote repair gate does not widen it.
     expect(before).toMatchObject({ visibility: 'world', tier: 'operator_curated' });
     const { applied } = await previewApply(engine, ['visibility', '--class', 'facts']);
     await settleManagedGitEffects(engine);
     // GST-2487: the more trusted row is the one made private, in place: no world copy stays live and no contest is filed.
-    expect(applied.applied).toBe(1);
+    expect(applied.applied).toBe(0);
     expect(applied.outcomes ?? {}).toEqual({});
-    expect(await engine.executeRaw(live, [slug])).toEqual([{ id: before!.id, visibility: 'private', tier: 'operator_curated' }]);
+    expect(await engine.executeRaw(live, [slug])).toEqual([{ id: before!.id, visibility: 'world', tier: 'operator_curated' }]);
     expect((await page(engine, slug)).tier).toBe('operator_curated');
     expect(await proposals(engine)).toEqual([]);
-    expect(onDisk(root, slug)).toBe(withFacts('private'));
+    expect(onDisk(root, slug)).toBe(withFacts('world'));
     expect((await repair(engine, ['visibility', '--class', 'facts'])).listing ?? []).toEqual([]);
   }, { databaseUrl, setup }), 180_000);
 

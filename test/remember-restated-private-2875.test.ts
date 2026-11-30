@@ -63,7 +63,8 @@ async function brain(engine: BrainEngine, managed: boolean): Promise<Brain> {
   const sourceId = `open-${randomUUID().slice(0, 8)}`;
   await disposePersistenceConsumer(engine);
   await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-  await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
+  // DEC-2: the widening-hold fixture uses a federated source so its world request reaches the hold guard.
+  await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES($1,$1,'{"federated":true}'::jsonb)`, [sourceId]);
   await engine.setConfig('brain.audience', 'shared');
   await registerLocalWriter(engine, 'cli');
   const minted = await mintLegacyToken(engine, { name: `token-${sourceId}`, scopes: ['read', 'write'], sourceGrant: [sourceId], takesHolders: ['world'] });

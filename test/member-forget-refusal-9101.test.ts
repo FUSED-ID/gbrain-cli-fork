@@ -58,7 +58,8 @@ for (const kind of testBackends()) {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
       __resetPrivateVisibilityCacheForTests();
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
+      // DEC-2: shared-member forget cases use a federated source so share consent remains the tested guard.
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`, [SRC]);
       for (const id of ['alice-example', 'bob-example', 'carol-example']) await addMember(engine, id);
       await setOwner(engine, 'carol-example');
       await importFromContent(engine, ACME, '---\ntype: company\ntitle: Acme Example\n---\n# Acme Example\n\nAcme example builds harbor ledgers.', { sourceId: SRC });

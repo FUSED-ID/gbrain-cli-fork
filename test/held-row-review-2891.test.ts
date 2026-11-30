@@ -55,7 +55,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(out).toContain('Ida lives in Turin');
         expect({ op, params, leaks: out.includes('narwhalheld') }).toEqual({ op, params, leaks: false });
       }
-    }, { managed: false, enable: true, databaseUrl: engineCase.databaseUrl }), 180_000);
+    }, { managed: false, enable: true, databaseUrl: engineCase.databaseUrl, setup: async b => {
+      // DEC-2: the belief source keeps its world control row visible to remote reads.
+      await b.engine.executeRaw(`UPDATE sources SET config = config || '{"federated":true}'::jsonb WHERE id=$1`, [b.sourceId]);
+    } }), 180_000);
   });
 }
 
@@ -74,7 +77,8 @@ for (const kind of testBackends()) {
       await disposePersistenceConsumer(engine);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await registerLocalWriter(engine, 'cli');
-      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'source-a') ON CONFLICT (id) DO NOTHING");
+      // DEC-2: the review fixture keeps its world control row visible to remote reads.
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('source-a', 'source-a', '{\"federated\":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config");
       await call(false, 'source-a', 'put_page', { slug: OTHER.slug, content: pageText('Ola Example', [row(1, 'Ola lives in Turin'), row(2, OTHER.claim)]), request_id: randomUUID() });
       await hold(engine, 'source-a', OTHER.slug, OTHER.claim);
       const filler = Array.from({ length: 6 }, (_, i) => 'Line ' + i + ' of plain notes about the garden and the weather this spring.').join(' ');

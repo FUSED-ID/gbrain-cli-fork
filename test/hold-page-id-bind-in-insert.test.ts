@@ -28,7 +28,8 @@ import { bareBody, HELD, holdFenceRow, ROWS } from './helpers/hold-page-id-fixtu
 import { withEnv } from './helpers/with-env.ts';
 
 /** The statements one `putPage` of a new page sends, transaction control included: master's count for the same call. */
-const PUT_PAGE_STATEMENTS = 8;
+// C3c: the tombstone race guard intentionally adds a deleted_at read before the page upsert.
+const PUT_PAGE_STATEMENTS = 9;
 /**
  * Those statements, each by its first three words (the Postgres wire trace cuts long texts, so no more is compared;
  * transaction control by its first word). Asserting
@@ -36,7 +37,7 @@ const PUT_PAGE_STATEMENTS = 8;
  * the counting window.
  */
 const PUT_PAGE_SHAPE = ['BEGIN', 'SELECT INCARNATION FROM', 'INSERT INTO PAGE_WRITE_GUARDS(SOURCE_INCARNATION,SLUG)', 'SELECT G.SLUG FROM',
-  'SELECT ID FROM', 'SELECT ID, SLUG,', 'WITH INS AS', 'COMMIT'];
+  'SELECT ID FROM', 'SELECT ID, SLUG,', 'SELECT DELETED_AT FROM', 'WITH INS AS', 'COMMIT'];
 const shape = (records: readonly StatementRecord[]) => records.map(r => {
   const words = r.sql.trim().split(/\s+/).slice(0, 3).join(' ').toUpperCase();
   return /^(BEGIN|COMMIT)\b/.exec(words)?.[1] ?? words; // Postgres opens with BEGIN READ WRITE, PGLite with BEGIN

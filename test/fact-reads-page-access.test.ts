@@ -141,7 +141,8 @@ for (const kind of testBackends()) {
         close = () => pglite.disconnect();
       }
       __resetPrivateVisibilityCacheForTests();
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
+      // DEC-2: page-access visibility cases require a federated source to keep their world observations.
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`, [SRC]);
       for (const key of Object.keys(PAGES) as PageKey[]) {
         const { slug, fm, canary } = PAGES[key];
         await importFromContent(engine, slug, ['---', 'type: person', `title: ${key} person`, ...(fm ? [fm] : []), '---', `# ${key} person`, '', 'Person notes.'].join('\n'), { sourceId: SRC });

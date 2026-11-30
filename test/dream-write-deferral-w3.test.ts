@@ -174,7 +174,8 @@ test('purge through runCycle: a deferred write is a warn phase, the cycle is par
     __setMaintenanceWriteWaitForTests(300);
     const lock = await holdWriter(engine, sourceId);
     try {
-      const report = await runCycle(engine, { brainDir: root, phases: ['purge'] });
+      // DEC-5: the deferred purge probe supplies the explicit consent required by the cycle guard.
+      const report = await runCycle(engine, { brainDir: root, phases: ['purge'], purgeConsent: { olderThanHours: 72 } });
       const phase = report.phases.find(p => p.phase === 'purge')!;
       expect(phase.status).toBe('warn');
       expect(phase.error).toBeUndefined();

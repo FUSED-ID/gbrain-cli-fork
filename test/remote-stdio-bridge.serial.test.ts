@@ -268,7 +268,8 @@ describe('thin-client gbrain serve relays stdio to the remote brain', () => {
     try {
       expect((await b.client.callTool({ name: 'get_page', arguments: { slug: 'notes/bridge-seed-8543' } })).isError ?? false).toBe(false);
       await stopHost();
-      const revoked = await gbrain(hostHome, ['auth', 'revoke-client', cred.id]);
+      // DEC-5: destructive client revocation requires explicit consent.
+      const revoked = await gbrain(hostHome, ['auth', 'revoke-client', cred.id, '--yes-i-mean-it']);
       await startHost();
       expect({ exit: revoked.exitCode, out: revoked.exitCode ? revoked.stdout + revoked.stderr : '' }).toEqual({ exit: 0, out: '' });
       const after = await b.client.callTool({ name: 'get_page', arguments: { slug: 'notes/bridge-seed-8543' } });

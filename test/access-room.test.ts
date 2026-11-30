@@ -120,7 +120,8 @@ for (const kind of testBackends()) {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
       __resetPrivateVisibilityCacheForTests();
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
+      // DEC-2: room visibility cases use an explicitly federated source so P4 does not floor their world writes.
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`, [SRC]);
       for (const id of ['owner-example', 'alice-example', 'bob-example', 'carol-example']) await addMember(engine, id);
       await addGroup(engine, 'team-a', ['bob-example', 'owner-example']);
       await setOwner(engine, 'owner-example');
@@ -326,7 +327,8 @@ for (const kind of testBackends()) {
     test("think's graph pages keep their own source, so a same-slug page elsewhere never stands in for one the room cannot read", async () => {
       const OTHER = 'room-other';
       const ANCHOR = 'notes/anchor-plan';
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [OTHER]);
+      // DEC-2: the secondary room source is federated for the intended world-readable comparison.
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`, [OTHER]);
       await importFromContent(engine, ANCHOR, page('open'), { sourceId: SRC });
       await importFromContent(engine, PAGES.open.slug, page('mine'), { sourceId: OTHER });
       try {
