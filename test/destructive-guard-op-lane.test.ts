@@ -16,7 +16,8 @@ function stubCtx(dryRun = false, remote = true) {
     dryRun,
     remote,
     engine: {
-      executeRaw: async () => [{ enabled: false }],
+      executeRaw: async (sql: string) => sql.toLowerCase().includes('persistence_brain') ? [{ enabled: false }] : [],
+      readManagedModeRows: async () => [{ enabled: false }],
       purgeDeletedPages: async (hours: number) => {
         calls.push(hours);
         return { count: 0, slugs: [] };

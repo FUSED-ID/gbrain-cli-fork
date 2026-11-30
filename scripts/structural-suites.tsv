@@ -235,6 +235,7 @@ test/install-no-postinstall.test.ts	GST-2732: installing gbrain runs no lifecycl
 test/integrations-install.test.ts	installRecipeIntoHostRepo — happy path	6	readFileSync
 test/integrations.test.ts	CLI integration	3	source-surface-helper
 test/jobs-embed-background-parity.serial.test.ts	embed job background parity (D7)	2	readFileSync,source-surface-helper
+test/jobs-flag-value-aware.test.ts	TD-P1-1 parseFlagArgsValueAware	3	readFileSync
 test/jobs-gateway-refresh-set.test.ts	#3387 — GATEWAY_REFRESH_JOB_NAMES ⇔ registerBuiltinJob call sites	5	source-surface-helper
 test/jobs-list-get-json.serial.test.ts	help advertises --json on list/get/stats (#3685)	2	source-surface-helper
 test/jobs-thin-client-date-rehydration.test.ts	thin-client unpack sites route through rehydrateJobDates (source audit)	2	source-surface-helper

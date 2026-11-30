@@ -26,6 +26,7 @@ describe('TD-P1-1 parseFlagArgsValueAware', () => {
   });
 
   test('the worker allow-list uses the shared reader, not a private copy', () => {
+    // test-reads-source-ok[structural]: pins TD-P1-1 delegation to shared parseFlagArgsValueAware
     const src = readFileSync(join(import.meta.dir, '../src/commands/jobs-worker-flags.ts'), 'utf8');
     expect(src).toContain('parseFlagArgsValueAware');
     expect(src).not.toContain('function parseWorkerFlag');

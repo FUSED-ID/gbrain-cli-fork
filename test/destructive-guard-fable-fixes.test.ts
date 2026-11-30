@@ -121,8 +121,14 @@ describe('R4 cycle purge consent', () => {
   test('autopilot-shaped purge accepts an explicit cutoff and reaches the stub delete arm', async () => {
     const hours: number[] = [];
     const engine = {
-      executeRaw: async () => [{ enabled: false }],
+      executeRaw: async (sql: string) => sql.toLowerCase().includes('persistence_brain') ? [{ enabled: false }] : [],
+      readManagedModeRows: async () => [{ enabled: false }],
       getConfig: async () => null,
+      transaction: async (fn: (tx: unknown) => unknown) => fn(engine),
+      lockPageKeys: async () => [],
+      declarePersistence: async () => undefined,
+      readTransactionSettings: async () => [],
+      applyTransactionSettings: async () => undefined,
       purgeDeletedPages: async (cutoff: number) => {
         hours.push(cutoff);
         return { count: 0, slugs: [], pages: [] };

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { withEnv } from './helpers/with-env.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'fable9-home-test-'));
 const policyDir = mkdtempSync(join(tmpdir(), 'fable9-policy-test-'));
@@ -311,10 +312,11 @@ describe('Fable round 9 chain.ts', () => {
     await chain.executeRaw(`UPDATE sources SET local_path=$1, config = jsonb_set(jsonb_set(COALESCE(config,'{}'::jsonb),'{federated}','true'::jsonb),'{facts_visibility}','"world"'::jsonb) WHERE id='default'`, [localBrainDir]);
     await chain.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('lg-private','LG private',$1,'{}'::jsonb)`, [localPolicyDir]);
     const slug = 'wiki/albert-bausch';
-    const body = `# Albert Bausch\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Albert lives in Spain | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |\n<!--- gbrain:facts:end -->\n`;
+    const body = `# Albert Bausch\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Albert lives in Spain | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |\n<!--- gbrain:facts:end -->`.trimEnd();
     await chain.putPage(slug, { type: 'person', title: 'Albert Bausch', compiled_truth: body, timeline: '', frontmatter: {}, source_path: `${slug}.md` } as any, { sourceId: 'default', migrationWrite: true });
     mkdirSync(join(localBrainDir, 'wiki'), { recursive: true });
-    writeFileSync(join(localBrainDir, `${slug}.md`), body);
+    const seeded = (await chain.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    writeFileSync(join(localBrainDir, `${slug}.md`), `${serializePageToMarkdown(seeded.page, seeded.tags).trimEnd()}\n`);
     const [{ id: oldId }] = await chain.executeRaw<{ id: number }>(`INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source) VALUES ('default',$1,$1,1,'Albert lives in Spain','fact','world','p') RETURNING id`, [slug]);
     try {
       await writeSingleFact(chain, 'default', { fact: 'REFUSED-SECRET: Albert was hospitalised in Malaga in August 2026', entity: slug, visibility: 'world' } as any);

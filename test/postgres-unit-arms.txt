@@ -816,6 +816,9 @@ test/serve-http-memory-proposals.test.ts
 test/setup-company-access.test.ts
 test/setup-serves-several.test.ts
 test/share-about-member-gst2897.test.ts
+test/shared-consumer-hold.test.ts
+test/shared-consumer-legacy-effect.test.ts
+test/shared-consumer-maintenance.test.ts
 test/shared-content-freshness.test.ts
 test/shared-skills-adoption-keeps-files.test.ts
 test/shared-skills-case-collisions.test.ts
