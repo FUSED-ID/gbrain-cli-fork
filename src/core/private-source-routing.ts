@@ -200,9 +200,13 @@ function policyFromSource(
 
 async function configuredPrivateSource(engine: BrainEngine): Promise<string | null> {
   if (process.env.GBRAIN_PRIVATE_SOURCE_ID?.trim()) return process.env.GBRAIN_PRIVATE_SOURCE_ID.trim();
-  for (const key of ['privacy.private_source_id', 'routing.private_source_id']) {
-    try { const value = await engine.getConfig(key); if (value?.trim()) return value.trim(); } catch { /* legacy engine */ }
-  }
+  try {
+    const rows = await engine.getConfigValues(['privacy.private_source_id', 'routing.private_source_id']);
+    for (const key of ['privacy.private_source_id', 'routing.private_source_id']) {
+      const value = rows.find(row => row.key === key)?.value;
+      if (value?.trim()) return value.trim();
+    }
+  } catch { /* legacy engine */ }
   return null;
 }
 
