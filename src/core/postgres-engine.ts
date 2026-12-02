@@ -2429,7 +2429,19 @@ export class PostgresEngine implements BrainEngine {
 
   async addTimelineEntriesBatch(entries: TimelineBatchInput[], opts?: BatchOpts): Promise<number> {
     if (entries.length === 0) return 0;
-    return this.batchRetry(opts?.auditSite ?? 'addTimelineEntriesBatch', opts?.signal, () => timelineImpl.addTimelineEntriesBatch(this.engineSql, entries), entries.length);
+    const write = async (tx: BrainEngine): Promise<number> => {
+      const guarded = new Set<string>();
+      for (const entry of entries) {
+        const sourceId = entry.source_id ?? 'default';
+        const key = `${sourceId}:${entry.slug}`;
+        if (guarded.has(key)) continue;
+        guarded.add(key);
+        await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: entry.slug });
+      }
+      return timelineImpl.addTimelineEntriesBatch((tx as PostgresEngine).engineSql, entries);
+    };
+    return this.batchRetry(opts?.auditSite ?? 'addTimelineEntriesBatch', opts?.signal,
+      () => this._pageTransaction ? write(this) : this.transaction(write), entries.length);
   }
 
   async getTimeline(slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
@@ -2453,7 +2465,12 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async upsertEventProjection(opts: { depthSlug: string; eventSlug: string; date: string; summary: string; detail?: string; sourceId?: string }): Promise<{ projected: boolean }> {
-    return timelineImpl.upsertEventProjection(this.engineSql, opts);
+    const sourceId = opts.sourceId ?? 'default';
+    const write = async (tx: BrainEngine): Promise<{ projected: boolean }> => {
+      await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: opts.depthSlug });
+      return timelineImpl.upsertEventProjection((tx as PostgresEngine).engineSql, opts);
+    };
+    return this._pageTransaction ? write(this) : this.transaction(write);
   }
 
   removeTimelineRows(pageId: number, rows: readonly timelineImpl.TimelineRowRemoval[]) { return timelineImpl.removeTimelineRows(this.autocommitSql, pageId, rows); }

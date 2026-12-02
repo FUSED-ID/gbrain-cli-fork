@@ -15,6 +15,7 @@ import { storedTrustTier, type TaintInput, type TrustTier } from './tier.ts';
 import { derivedGateConfig, derivedGateInput, recordTimelineFlag, timelineRowAllowed } from './derived-gate.ts';
 import { assessTimelineForGate } from '../write-gate.ts';
 import { PageMissingError } from '../engine-errors.ts';
+import { isPrivatePageWriteRefusal } from '../private-source-routing.ts';
 
 const CHANNEL = 'derive:timeline';
 
@@ -93,7 +94,7 @@ export async function addProjectedPageTimeline(engine: BrainEngine, sourceId: st
   opts?: BatchOpts): Promise<{ created: number; refusal?: unknown }> {
   try { return { created: await addProjectedTimelineBatch(engine, entries.map(entry => ({ ...entry, source_id: sourceId })), { ...opts, requirePages: true }) }; }
   catch (error) {
-    if (error instanceof PageMissingError) throw error;
+    if (error instanceof PageMissingError || isPrivatePageWriteRefusal(error)) throw error;
     let created = 0, refusal: unknown;
     for (const { slug, date, source, summary, detail } of entries) {
       try { if (await addProjectedTimelineEntry(engine, slug, { date, source, summary, detail }, { sourceId })) created++; }

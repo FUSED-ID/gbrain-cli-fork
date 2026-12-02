@@ -387,6 +387,10 @@ export async function enforcePrivatePageWrite(
   return route;
 }
 
+export function isPrivatePageWriteRefusal(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('private-write routing is ARMED: routed page write for ');
+}
+
 export async function enforcePrivateFactWrite(
   engine: BrainEngine,
   target: { sourceId: string; pageSlug?: string | null; entitySlug?: string | null; visibility?: string | null },
