@@ -2420,8 +2420,11 @@ export class PostgresEngine implements BrainEngine {
     opts?: { skipExistenceCheck?: boolean; sourceId?: string },
   ): Promise<boolean> {
     const sourceId = opts?.sourceId ?? 'default';
-    await enforcePrivatePageWrite(this, { requestedSourceId: sourceId, slug });
-    return timelineImpl.addTimelineEntry(this.engineSql, slug, entry, opts);
+    const write = async (tx: BrainEngine): Promise<boolean> => {
+      await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug });
+      return timelineImpl.addTimelineEntry((tx as PostgresEngine).engineSql, slug, entry, opts);
+    };
+    return this._pageTransaction ? write(this) : this.transaction(write);
   }
 
   async addTimelineEntriesBatch(entries: TimelineBatchInput[], opts?: BatchOpts): Promise<number> {

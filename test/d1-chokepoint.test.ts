@@ -92,6 +92,13 @@ describe('D1 shared engine chokepoints on PGLite', () => {
     }, { sourceId: 'default' })).rejects.toThrow(/rout|refus|world-federated/i);
   });
 
+  test('implicit default-source addTimelineEntry is refused for a private-routed slug', async () => {
+    await seedPage();
+    await expect(engine.addTimelineEntry(SLUG, {
+      date: '2026-01-02', source: 'd1-test', summary: 'implicit private timeline entry', detail: '',
+    })).rejects.toThrow(/rout|refus|world-federated/i);
+  });
+
   test('mergeOntologyFact guard covers corroboration, insert, and supersession branches', async () => {
     await seedPage();
     await engine.executeRaw(
