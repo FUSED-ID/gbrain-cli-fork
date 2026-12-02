@@ -19,7 +19,7 @@ import { ORPHAN_FULL_SCAN_KEY } from '../src/commands/doctor/checks/orphan-estim
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { ENTITY_IDENTITY_UNION_CONFIG_KEY } from '../src/core/entity-identity.ts';
 import { THINK_REMOTE_MODELS_KEY } from '../src/core/ops/takes.ts';
-import { scanConfigReads, type ConfigRead } from './helpers/config-reader-scan.ts';
+import { scanConfigReads, staleConfigState, type ConfigRead } from './helpers/config-reader-scan.ts';
 import {
   ENUMERATED_TEMPLATE_PREFIXES,
   INTERNAL_CONFIG_STATE,
@@ -32,7 +32,7 @@ const REMEDY = 'Register a user-facing knob in src/core/config-runtime-keys.ts (
 
 const isRegistered = (key: string) => KNOWN_CONFIG_KEYS.includes(key) || KNOWN_CONFIG_KEY_PREFIXES.some((p) => key.startsWith(p));
 const internalKey = (key: string) => INTERNAL_CONFIG_STATE.find((s) => (s.prefix ? key.startsWith(s.key) : key === s.key));
-const where = (r: ConfigRead) => `${r.file}:${r.line} getConfig(${r.expr})`;
+const where = (r: ConfigRead) => `${r.file}:${r.line} ${r.method}(${r.expr})`;
 
 describe('#6780 runtime config keys are registered', () => {
   test.each([
@@ -70,6 +70,13 @@ describe('#6780 guard: every getConfig() key under src/ is registered or recorde
   test('the scan sees the reader population (not a vacuous pass)', () => {
     expect(reads.length).toBeGreaterThan(400);
     expect(literal.some((r) => r.file === 'src/core/page-embedding-budget.ts' && r.target.kind === 'keys' && r.target.keys.includes('embed.max_usd_per_page'))).toBe(true);
+  });
+
+  test('a getConfigValues-only literal key counts as read, while an unread key is still stale', () => {
+    expect(reads.some((r) => r.method === 'getConfigValues' && r.target.kind === 'keys'
+      && r.target.keys.includes('privacy.private_source_id'))).toBe(true);
+    expect(staleConfigState(reads, [{ key: 'privacy.private_source_id' }])).toEqual([]);
+    expect(staleConfigState(reads, [{ key: 'config.reader.synthetic_unread' }])).toEqual(['config.reader.synthetic_unread']);
   });
 
   test('resolved keys are registered or internal state', () => {
@@ -119,13 +126,8 @@ describe('#6780 guard: every getConfig() key under src/ is registered or recorde
   });
 
   test('every internal-state entry is still read and is not also registered', () => {
-    const stale: string[] = [];
-    for (const s of INTERNAL_CONFIG_STATE) {
-      const read = reads.some((r) => (r.target.kind === 'keys' && r.target.keys.some((k) => (s.prefix ? k.startsWith(s.key) : k === s.key)))
-        || (r.target.kind === 'template' && s.prefix && r.target.prefix.startsWith(s.key)));
-      if (!read) stale.push(`${s.key}: no getConfig reader left; remove it from INTERNAL_CONFIG_STATE`);
-      if (!s.prefix && isRegistered(s.key)) stale.push(`${s.key}: registered as a knob and listed as internal state; keep one`);
-    }
+    const stale = staleConfigState(reads, INTERNAL_CONFIG_STATE).map((key) => `${key}: no getConfig reader left; remove it from INTERNAL_CONFIG_STATE`);
+    for (const s of INTERNAL_CONFIG_STATE) if (!s.prefix && isRegistered(s.key)) stale.push(`${s.key}: registered as a knob and listed as internal state; keep one`);
     expect(stale).toEqual([]);
   });
 });

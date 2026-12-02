@@ -17,7 +17,15 @@ export type ConfigReadTarget =
   | { kind: 'template'; prefix: string }
   | { kind: 'unresolved'; via: 'parameter' | 'other' };
 
-export interface ConfigRead { file: string; line: number; expr: string; target: ConfigReadTarget }
+export interface ConfigRead { file: string; line: number; expr: string; method: 'getConfig' | 'getConfigValues'; target: ConfigReadTarget }
+
+export interface ConfigStateEntry { key: string; prefix?: true }
+
+/** Returns the internal-state entries with no statically resolved reader. */
+export function staleConfigState(reads: readonly ConfigRead[], entries: readonly ConfigStateEntry[]): string[] {
+  return entries.filter((entry) => !reads.some((read) => (read.target.kind === 'keys' && read.target.keys.some((key) => (entry.prefix ? key.startsWith(entry.key) : key === entry.key)))
+    || (read.target.kind === 'template' && entry.prefix && read.target.prefix.startsWith(entry.key)))).map((entry) => entry.key);
+}
 
 const MAX_DEPTH = 8;
 
@@ -274,13 +282,19 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
       if (ts.isCallExpression(n) && n.arguments.length > 0) {
         const callee = n.expression;
         const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '';
-        if (name === 'getConfig') {
+        if (name === 'getConfig' || name === 'getConfigValues') {
           const arg = n.arguments[0];
+          const target = name === 'getConfigValues' ? elementsOf(arg, 0) : resolveExpr(arg, 0);
+          // The keyed reader has many intentionally dynamic callers. This guard
+          // only claims statically resolved string-literal keys, while preserving
+          // the existing unresolved-read inventory for getConfig().
+          if (name === 'getConfigValues' && target.kind === 'unresolved') return;
           reads.push({
             file: relative(root, path),
             line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1,
             expr: arg.getText().replace(/\s+/g, ' '),
-            target: resolveExpr(arg, 0),
+            method: name,
+            target,
           });
         }
       }
