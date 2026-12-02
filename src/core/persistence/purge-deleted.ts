@@ -22,7 +22,7 @@ import { writerOnboardingPreflight } from './onboarding.ts';
 import { clearPurgePark, isParked, notePurgeSourceWriter, PURGE_PARK_LIMIT, purgeParkKey, prunePurgeParks, readPurgeParks, recordPurgeFailure, type PurgePark } from './purge-parks.ts';
 import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
-import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
+import { APPROVED_PURGE_JOB, assertPurgeConsent } from '../minions/handlers/purge.ts';
 
 /**
  * #9653: concept tombstones the automatic purges keep, whatever their age: a concept hidden only because one of its
@@ -210,6 +210,7 @@ export async function guardPurgeJob(engine: BrainEngine, data: Record<string, un
  * the owner's approval; an enqueue that throws gives the claim back.
  */
 export async function enqueueGuardedPurge<T>(engine: BrainEngine, data: Record<string, unknown>, add: (name: string, data: Record<string, unknown>) => Promise<T>): Promise<T> {
+  assertPurgeConsent(data);
   const guarded = await guardPurgeJob(engine, data);
   try { return await add(guarded.name, guarded.data); }
   catch (e) { await guarded.release?.(); throw e; }

@@ -250,7 +250,7 @@ const submit_job: Operation = {
     }, trusted);
     const job = await (async () => {
       try {
-        // GST-4183: a purge's policy guard runs last, so no refusal before the enqueue spends the owner's approval.
+        // GST-4183: purge consent runs before policy so no refusal spends the owner's approval.
         if ((name === 'purge' || name === APPROVED_PURGE_JOB) && ctx.remote === false) {
           return await (await import('../persistence/purge-deleted.ts')).enqueueGuardedPurge(ctx.engine, jobData, (n, d) => { name = n; jobData = d; return enqueue(n, d); });
         }

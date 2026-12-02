@@ -82,9 +82,9 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
     try {
       await putAndDelete('notes/job-approved');
       const before = await purgeJobs();
-      const byOp = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0 } })));
+      const byOp = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0, confirm: 'yes-i-mean-it' } })));
       expect(code(byOp)).toBe('policy_approval_required');
-      const byCli = await caught(() => asAgent(() => runJobsSubmit({ args: ['submit', 'purge', '--params', JSON.stringify({ scope: 'pages', olderThanHours: 0 }), '--queue-only'], engine, queue: new MinionQueue(engine) } as never)));
+      const byCli = await caught(() => asAgent(() => runJobsSubmit({ args: ['submit', 'purge', '--params', JSON.stringify({ scope: 'pages', olderThanHours: 0, confirm: 'yes-i-mean-it' }), '--queue-only'], engine, queue: new MinionQueue(engine) } as never)));
       expect(code(byCli)).toBe('policy_approval_required');
       expect(await purgeJobs()).toBe(before);
       const approvalId = approvalIdOf(byOp);
@@ -100,7 +100,7 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
       await makePurgeHandler(engine)({ data } as never);
       expect(await rows('notes/job-approved')).toBe(0);
       expect(await rows('notes/job-later')).toBe(1);
-      const owners = await asOwner(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0, purge_targets: ['x'] } })) as { id: number };
+      const owners = await asOwner(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0, purge_targets: ['x'], confirm: 'yes-i-mean-it' } })) as { id: number };
       expect((await jobData(owners.id)).purge_targets).toBeUndefined();
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
@@ -153,7 +153,7 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
     await setEnforcement(engine, 'enforced', { probe: owner });
     try {
       await putAndDelete('notes/job-restricted');
-      const held = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0 } })));
+      const held = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0, confirm: 'yes-i-mean-it' } })));
       expect(code(held)).toBe('policy_approval_required');
       await approveAction(engine, approvalIdOf(held), { probe: owner });
       const job = await asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0, approval_id: approvalIdOf(held), confirm: 'yes-i-mean-it' } })) as { id: number };
@@ -163,7 +163,7 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
       for (let claimed = await queue.claim(randomUUID(), 30_000, 'default', ['purge']); claimed; claimed = await queue.claim(randomUUID(), 30_000, 'default', ['purge'])) expect(claimed.id).not.toBe(job.id);
       const named = async () => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM minion_jobs WHERE name = $1', [stored.name]))[0]!.n);
       const queued = await named();
-      const forged = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: stored.name, data: { scope: 'pages', olderThanHours: 0, purge_targets: ['default/notes/job-restricted@2000-01-01T00:00:00.000Z'] } })));
+      const forged = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: stored.name, data: { scope: 'pages', olderThanHours: 0, purge_targets: ['default/notes/job-restricted@2000-01-01T00:00:00.000Z'], confirm: 'yes-i-mean-it' } })));
       expect(code(forged)).toBe('policy_approval_required');
       expect(await named()).toBe(queued);
       let mine = await queue.claim(randomUUID(), 30_000, 'default', [stored.name]);

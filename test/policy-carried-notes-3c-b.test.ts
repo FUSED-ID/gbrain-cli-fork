@@ -142,7 +142,7 @@ for (const kind of testBackends()) describe('3c-B carried items (' + kind + ', r
     await setEnforcement(engine, 'enforced', { probe: owner });
     try {
       await putAndDelete('notes/enqueue-fails');
-      const data = { scope: 'pages', olderThanHours: 0 };
+      const data = { scope: 'pages', olderThanHours: 0, confirm: 'yes-i-mean-it' };
       const asked = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data })));
       expect(code(asked)).toBe('policy_approval_required');
       const id = approvalIdOf(asked);

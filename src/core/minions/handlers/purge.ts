@@ -7,6 +7,10 @@ import type { MinionHandler } from '../types.ts';
 /** GST-4183: the job an approved restricted purge runs as; it purges only its purge_targets, none when they are missing. */
 export const APPROVED_PURGE_JOB = 'purge-approved';
 
+export function assertPurgeConsent(data: Record<string, unknown>): void {
+  if (!data.dryRun && data.confirm !== 'yes-i-mean-it') throw new Error('refusing purge without explicit consent');
+}
+
 export function makePurgeHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     const scope = (typeof job.data.scope === 'string' && ['pages', 'sources', 'all'].includes(job.data.scope))
@@ -15,7 +19,7 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
     const dryRun = !!job.data.dryRun;
     const olderThanHours = job.data.olderThanHours;
     if (typeof olderThanHours !== 'number' || !Number.isFinite(olderThanHours) || olderThanHours < 0) throw new Error('olderThanHours is required');
-    if (!dryRun && job.data.confirm !== 'yes-i-mean-it') throw new Error('refusing purge without explicit consent');
+    assertPurgeConsent(job.data);
     let pagesPurged = 0;
     let pagesBlocked: Array<{ source_id: string; slug: string; reason: string }> = [];
     let pagesError: string | undefined;
