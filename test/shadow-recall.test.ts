@@ -21,6 +21,9 @@ import { appendFault, appendLedgerRows, type ShadowLedgerRow } from '../src/shad
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { RERUN_ATTEMPTS, RERUN_BACKOFF_JITTER, RERUN_BACKOFF_MS, RERUN_BACKOFF_TOTAL_MS, rerunBackoffMs, scoreWithReruns } from '../src/shadow/child.ts';
 import { appendRecall, firstTenKeys, IntervalGate, readEpochRecall, recallEligible, RECALL_REFERENCE_LIMIT, scoreRecall, type RankedKey } from '../src/shadow/recall.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -28,6 +31,7 @@ const NOW = new Date('2026-11-30T12:00:00.000Z');
 const ts = new Date(NOW.getTime() - 86_400_000).toISOString();
 const epochDir = () => {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-recall-')); dirs.push(dir);
+  // pregate-literal: SHADOW_ADAPTER_VERSION=11 unrelated literal, not the adapter version
   const epoch = ensureEpoch(dir, { seed_id: 's', rust_addon_sha256: 'a', comparator_version: 2, adapter_version: 'x', capability_set_hash: 'c', readiness_policy_hash: 'p' }, Date.parse('2026-11-24T00:00:00Z')).epoch_id;
   return { dir, epoch };
 };
@@ -41,10 +45,14 @@ const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, 
 
 describe('scoring', () => {
   test('Rust missing a true neighbour scores below 1 while the primary scores 1', () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), rows([...ids(0, 9), 'c11']))).toMatchObject({ vector: 0.9, primary: 1, ref_size: 10 }); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
   });
   test('the wrong filter, an under-filled answer and an under-filled reference', () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an id range bound beside a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), rows(ids(20, 30)))).toMatchObject({ vector: 0, primary: 1 }); // all outside the reference // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), rows(ids(0, 4)))).toMatchObject({ vector: 0.4 }); // under-filled // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
     expect(scoreRecall(ref(4), rows(ids(0, 4)), rows(ids(0, 2)))).toMatchObject({ vector: 0.5, primary: 1, ref_size: 4 }); // only four eligible rows exist: the denominator is the reference's
   });
@@ -72,12 +80,16 @@ describe('scoring', () => {
   });
   test('an element that is not a row takes its place in the first ten: a null ahead of nine neighbours scores 0.9, never 1', () => {
     const nine = ids(0, 9);
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), [null, ...rows(nine)])).toMatchObject({ vector: 0.9, primary: 1 }); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
     // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     expect(scoreRecall(ref(12), [null, 'x', ...rows(nine)], rows(ids(0, 10)))).toMatchObject({ vector: 1, primary: 0.8 }); // the same for the primary's own answer
     // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), [...rows(nine), null, ...rows(['c9'])])).toMatchObject({ vector: 0.9 }); // a hole at the tenth place pushes the next row out
     // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), null)).toMatchObject({ vector: 0 }); // not a list: nothing
   });
   test('the rerun representation of an answer keeps its holes: a null ahead of ten neighbours scores 0.9 for the primary through the rerun path too', async () => {
@@ -87,7 +99,7 @@ describe('scoring', () => {
     expect(keys[0]).toBeNull();
     const env = {
       timeoutMs: 1000, now: () => 0, curEpoch: () => 'e',
-      ask: async (p: Record<string, unknown>) => (p.kind === 'rerun' ? { stamp: 1, epoch_id: 'e', keys, attempt: 'a1' } : p.attempt === 'a1' ? ref(12) : (() => { throw Object.assign(new Error('moved'), { code: 'moved' }); })()),
+      ask: async (p: Record<string, unknown>) => (p.kind === 'rerun' ? { stamp: 1, epoch_id: 'e', keys, attempt: 'a1' } : p.attempt === 'a1' ? ref(12) : (() => { throw Object.assign(new Error('moved'), { code: 'moved' }); })()), // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
       exclusive: async (_s: number, fn: () => Promise<unknown>) => fn(),
       callRust: async () => ({ value: rows(ids(0, 10)) }), // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
       write: (score: unknown) => { written.push(score); },
@@ -98,11 +110,13 @@ describe('scoring', () => {
   });
   test('ten copies of one true neighbour are one neighbour, not ten', () => {
     const copies = Array.from({ length: 10 }, () => ({ chunk_id: 'c0', score: 0.5 }));
-    expect(scoreRecall(ref(12), copies, copies)).toMatchObject({ vector: 0.1, primary: 0.1 });
+    expect(scoreRecall(ref(12), copies, copies)).toMatchObject({ vector: 0.1, primary: 0.1 }); // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), copies)!.overlap).toBe(0.1); // distinct identities on both sides
   });
   test('overlap with the primary is its own number', () => {
+    // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
     expect(scoreRecall(ref(12), rows(ids(0, 10)), rows([...ids(0, 9), 'c11']))!.overlap).toBe(0.9); // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
   });
   test('the gate allows one reference run a minute', () => {
@@ -268,6 +282,7 @@ describe('the wait before a rerun after a moved check', () => {
     const env = {
       timeoutMs: 1000, now: () => t.clock, curEpoch: () => 'e', random: () => 0.5,
       pause: async (ms: number) => { t.waits.push(ms); t.clock += ms; },
+      // pregate-literal: SHADOW_ADAPTER_VERSION=12 a reference set size, not the adapter version
       ask: async (p: Record<string, unknown>) => (p.kind === 'rerun' ? { stamp: 1, epoch_id: 'e', keys: firstTenKeys(rows(ids(0, 10))), attempt: `a${t.waits.length}` } : t.clock < quietAt ? moved() : ref(12)), // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
       exclusive: async (_s: number, fn: () => Promise<unknown>) => fn(),
       callRust: async () => ({ value: rows(ids(0, 10)) }), // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count, limit or size), not the adapter version
@@ -359,6 +374,16 @@ describe('a read made under excludePrivate is unsettled by default', () => {
       priv(e, 'inconclusive', { mismatch: 'diff', rerun: 'pending', sid: 'done.1' }), priv(e, 'diff', { reason: 'rerun_differs', rerun: 'differed', sid: 'done.1' }), // a pending row replaced by its completion row
     ]);
     expect(r).toEqual({ unsettled: 0, diverged: 1 });
+  });
+
+  test('a mismatch of such a read taken while a relation was dirty (stale, reason relation_dirty) leaves the privacy question open: the store was known to differ, so it settles nothing', () => {
+    // The child judges privacy before it turns a mismatch stale, so only a clean verdict reaches this row; the row still proves no
+    // compared answer, and a check that could not identify every row also says clean (child-checks.ts privacyVerdict, complete false).
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'diff' })])).toEqual({ unsettled: 1, diverged: undefined });
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'order_diff' })])).toEqual({ unsettled: 1, diverged: undefined });
+    // A completed rerun still settles it, as for every outcome; the same row without the private-read marker opens nothing.
+    expect(unsettled((e) => [priv(e, 'stale', { reason: 'relation_dirty', mismatch: 'diff', rerun: 'matched', sid: 'd.1' })])).toEqual({ unsettled: 0, diverged: 0 });
+    expect(unsettled((e) => [row(e, 'getStats', 'stale', { reason: 'relation_dirty', mismatch: 'diff' })])).toEqual({ unsettled: 0, diverged: 0 });
   });
 
   test('a brain with no excludePrivate reads never reads as unsettled: its skipped, pending and timed-out rows are about other things, and status, report and the readiness verdict stay as they were', async () => {

@@ -25,6 +25,9 @@ import { shadowBrainKey, shadowDirFor, writeShadowState, SHADOW_STATE_VERSION } 
 import type { ShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { mkdirSync } from 'node:fs';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 let primary: PGLiteEngine;
 let dir: string;
@@ -323,6 +326,7 @@ describe('criterion 11 counts writers of an older build (write_protocol)', () =>
     rmSync(d, { recursive: true, force: true });
   });
 
+  // pregate-literal: SHADOW_ADAPTER_VERSION=11 unrelated literal, not the adapter version
   test('F2: the status document reads the manifest once and hands it to eligibility: a read that fails only for that one read fails criterion 11 closed, whatever the later epoch-bound reads find', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-elig-doc2-'));
     try {

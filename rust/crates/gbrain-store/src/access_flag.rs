@@ -395,6 +395,10 @@ mod tests {
         //   handle, so it opens no second one;
         // - this module's open-time scan, the keyword index
         //   repair (`keyword/index_build.rs`, postings only);
+        // - `owner_only_marks::mark_native_at_open`, which writes only the native-store marker and
+        //   the held record (meta keys, no page) when an existing store opens, and
+        //   `owner_only_marks::check_mirror_at_open`, which writes only the owner-only mirror marker
+        //   (a meta key, no page) when an existing seeded store opens;
         // - the keyword test modules (`index_build/tests.rs`, `index_writer/tests.rs`), which are
         //   whole files under `#[cfg(test)]`;
         // - `seed/v0_60_766_tests.rs`, a whole file under `#[cfg(test)]` that writes an older
@@ -410,6 +414,7 @@ mod tests {
             ("kv.rs", 5),
             ("lib.rs", 4),
             ("occ_kv.rs", 4),
+            ("owner_only_marks.rs", 2),
             ("redb_kv.rs", 7),
             ("seed/v0_60_766_tests.rs", 1),
             ("test_support.rs", 4),

@@ -39,6 +39,7 @@ pub(crate) use format_5::carry_over as carry_over_format_5;
 /// `RESEED_STEPS`).
 pub const RESEED_STEPS: &str = "gbrain engine shadow stop --delete (deletes the store, ledger and reports), then gbrain engine shadow seed, then gbrain engine shadow start --plan, then gbrain engine shadow start --yes --expect <plan_hash> to turn shadow mode on again";
 pub(crate) use follow::relation_digest_stream_until;
+pub(crate) use follow::row_mark_dropped;
 pub use follow::{
     AllocatorCheck, DigestInput, EntryInfo, FactFingerprints, FollowResult, IntervalDigest,
     KeyInput, MAX_ENTRIES, UNSUPPORTED, fact_fingerprints, relation_digest_stream,
@@ -235,6 +236,18 @@ impl Store {
         self.import_rows(seed_id, relation, rows, None)
     }
 
+    /// `seedOwnerOnlyHeld(seedId)`: the primary's owner-only held flag (a catalog comment no row shows) was set when the
+    /// seed read it, so this store holds too. `true` when the record was written. Refused (`invalid_state`) when another
+    /// seed owns the store, like an import.
+    pub fn seed_owner_only_held(&self, seed_id: &str) -> Result<bool> {
+        check_seed_id(seed_id)?;
+        self.write_as(seed_trust(), |tx| {
+            let manifest = claim(tx, seed_id)?;
+            put_json(tx, &keys::meta(MANIFEST), &manifest)?;
+            crate::owner_only_marks::hold(tx)
+        })
+    }
+
     /// [`Store::import_relation`], storing a digest entry per row when `digests` align with `rows`.
     fn import_rows(
         &self,
@@ -244,14 +257,11 @@ impl Store {
         digests: Option<&[follow::RowDigest]>,
     ) -> Result<ImportResult> {
         let spec = relation_spec(relation)?;
-        if seed_id.is_empty() || seed_id.contains('\0') {
-            return Err(StoreError::new(
-                INVALID_ARGUMENT,
-                "shadow_seed: the seed id must be non-empty text",
-            ));
-        }
+        check_seed_id(seed_id)?;
         self.write_as(seed_trust(), |tx| {
             let mut manifest = claim(tx, seed_id)?;
+            // The primary's flag decides whether the seed holds (`seed_owner_only_held`, called before any row), not a row.
+            let held_before = crate::owner_only_marks::held(&*tx)?;
             let mut result = ImportResult::default();
             let mut losses = Losses::default();
             let mut unmapped = BTreeSet::new();
@@ -273,6 +283,9 @@ impl Store {
                     }
                 }
             }
+            if !held_before {
+                crate::owner_only_marks::drop_seed_row_hold(tx)?;
+            }
             let counts = manifest.relations.entry(relation.to_owned()).or_default();
             counts.imported += result.imported;
             counts.skipped += result.skipped;
@@ -283,6 +296,16 @@ impl Store {
             Ok(result)
         })
     }
+}
+
+fn check_seed_id(seed_id: &str) -> Result<()> {
+    if seed_id.is_empty() || seed_id.contains('\0') {
+        return Err(StoreError::new(
+            INVALID_ARGUMENT,
+            "shadow_seed: the seed id must be non-empty text",
+        ));
+    }
+    Ok(())
 }
 
 /// The manifest of `seed_id`: the stored one, or a new one when the store is fresh.
@@ -303,6 +326,8 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
         keys::meta("format"),
         // Written by the open that made the store, once its scan found no restricted page.
         keys::meta(crate::access_flag::SCAN_DONE),
+        // The native-store marker a new store is made with.
+        crate::owner_only_marks::native_key(),
         // The keyword index state: a new store starts with the index on.
         keys::keyword_index_state(),
         crate::shared_skill_members::state_key(),
@@ -342,6 +367,11 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
             ),
         ));
     }
+    // This build keeps global marks, the held record and the marks of rows: say so, or the mark state reads closed (owner_only_marks.rs).
+    tx.put(
+        &keys::meta(crate::owner_only_marks::MIRROR_MARKER),
+        crate::owner_only_marks::MIRROR_VERSION,
+    )?;
     Ok(SeedManifest {
         seed_id: seed_id.to_owned(),
         started_at_us: crate::env::transaction_clock::transaction_now().unwrap_or_default(),
@@ -382,7 +412,8 @@ fn relation_spec(relation: &str) -> Result<&'static Relation> {
     }
 }
 
-/// Raises the id counter `name` past `id`.
+/// Raises the id counter `name` past `id`. An id whose successor does not fit a counter is `invalid_argument`, and the
+/// counter stays as it was.
 pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result<()> {
     let key = keys::meta(name);
     let current = match tx.get(&key)? {
@@ -391,7 +422,12 @@ pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result
         None => 1,
     };
     if id >= current {
-        tx.put(&key, &(id + 1).to_be_bytes())?;
+        let next = id.checked_add(1).ok_or_else(|| {
+            StoreError::invalid(format!(
+                "id {id} is beyond the supported id range of {name}"
+            ))
+        })?;
+        tx.put(&key, &next.to_be_bytes())?;
     }
     Ok(())
 }

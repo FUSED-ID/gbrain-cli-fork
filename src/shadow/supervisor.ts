@@ -8,8 +8,8 @@
  * Faults: a child exit is recorded and the next send respawns it after a backoff (1 s doubling to 60 s). A child with
  * no heartbeat for `hangMs` is killed and counts as an exit. After `maxRestarts` exits within `restartWindowMs`
  * mirroring stops for this process, and the reason is recorded in faults.jsonl. A `pause` from the child (a privacy
- * divergence) stops mirroring the same way. The state file is re-read at most every `stateCheckMs`, so
- * `gbrain engine shadow stop` reaches long-running processes too. `send` returns false whenever a line was not
+ * divergence) stops mirroring the same way. The state file is re-read at most every `stateCheckMs`, on a send and on the
+ * watchdog's beat, so `gbrain engine shadow stop` reaches long-running processes, idle ones included. `send` returns false whenever a line was not
  * accepted (no child yet, backoff, pipe over its byte budget); the queue counts it as shed.
  *
  * Write samples are owed before they are sent: `send()` stages a sample line in memory, and one `setImmediate` flush per event-loop turn first writes `write-owed.<session>.json` (what this process has accepted for the
@@ -23,11 +23,19 @@ import { flushDirectory } from '../core/fs-durable.ts';
 import { withoutReadDeadline } from '../core/read-deadline.ts';
 import { withRequestSignal } from '../core/request-signal.ts';
 import { spawn as defaultSpawn } from '../core/spawn.ts';
-import { readEpoch } from './evidence-epoch.ts';
+import { readEpochRaw } from './evidence-epoch.ts';
 import { appendFault, type ShadowFault } from './ledger.ts';
 import type { MirrorTransport } from './mirror.ts';
 import { readShadowState } from './state.ts';
-import { owedPath, pendingPath, sampleWeight, sessionKey, withTallyLock, writeOwed, type OwedRecord } from './write-compare.ts';
+import { carriesKnownLoss, owedPath, pendingPath, readOwed, running, sampleQualifyingWeight, sampleWeight, sessionKey, withTallyLock, writeOwed, type OwedRecord } from './write-compare.ts';
+
+/**
+ * How long the owed record's flush window stays open (ms): the first plain write sample of a window writes a durable OPEN marker (`v: 2`, `open_until`), the samples of the window wait in memory, and ONE full record closes it (then the lines go to the pipe).
+ * A save is then two durable records, not one per sample (about 37 per save at sample rate 1.0). A crash inside a window leaves the marker: the session is booked as a lost window (`write_window_lost`), never read as measured.
+ */
+export const OWED_WINDOW_MS = 100;
+/** The most samples a window holds before it closes at once. */
+export const OWED_WINDOW_SAMPLES = 256;
 
 export interface ShadowSupervisorOptions {
   dir: string;
@@ -49,6 +57,8 @@ export interface ShadowSupervisorOptions {
   retryMs?: number;
   /** Seam for tests: writes the owed record (default: `writeOwed`, durable). Throws when it failed. */
   writeOwed?: typeof writeOwed;
+  /** The flush window of the owed record in ms (default `OWED_WINDOW_MS`); 0 writes one record per event-loop turn that accepted a sample, with no open marker. */
+  owedWindowMs?: number;
   /** How long `drain` waits at disconnect for the pipe to flush what it holds (default 2 s). */
   drainMs?: number;
   /** Seam for tests; default appends to faults.jsonl. */
@@ -59,6 +69,10 @@ export interface ShadowSupervisorOptions {
   onDirty?: (relation: string) => void;
   /** The child asks the serving process a question (privacy check, stable rerun, vector reference; checks.ts); the value goes back as an `answer` line. */
   onAsk?: (ask: { id: number; kind: string; [key: string]: unknown }) => Promise<unknown>;
+  /** A child was spawned (each restart too): attach.ts asks it whether the last session's seal holds (seal.ts). */
+  onStart?: () => void;
+  /** At a disable, before the child's input ends: lets the samples still being read back finish (bounded), so one the disable refuses is recorded lost while the child can still fold it in its last save. */
+  settle?: () => Promise<void>;
 }
 
 /** The longest one question of the child may hold the serving process (past the 30 s a stable rerun is allowed): its own signal cancels its reads then. */
@@ -95,6 +109,7 @@ interface Kept { rec: OwedRecord | null; marked: boolean }
 export class ShadowSupervisor implements MirrorTransport {
   private child: ChildProcess | null = null;
   private disabledReason: string | null = null;
+  private settling = false; // a disable is waiting for the sampler's read-backs: sends stay refused, but a count the sampler could not record is still owed
   private exits: number[] = [];
   private backoffMs: number;
   private nextSpawnAt = 0;
@@ -114,10 +129,26 @@ export class ShadowSupervisor implements MirrorTransport {
   private stagedBytes = 0;
   private flushScheduled = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private strayTimer: ReturnType<typeof setTimeout> | null = null;
   /** Write samples (with the losses they carry) accepted for the current child, sent or staged: the count the owed record states, so the child can settle what its pipe never delivered. */
   private acceptedWeight = 0;
+  /** The part of `acceptedWeight` that is page and link writes (`sampleQualifyingWeight`; samples owed with no line count as such): the owed record states it, so the child books only those lost against the share. */
+  private acceptedQualifying = 0;
   private owedWritten = ''; // the record `writeOwedRecord` last made durable (session, count and flags)
   private oweDirty = false; // `owe` raised the accepted weight and the record is not durable yet
+  // The flush window (see OWED_WINDOW_MS): open from its marker's write until a record that states everything accepted is durable.
+  private windowOpen = false;
+  private windowTimer: ReturnType<typeof setTimeout> | null = null;
+  private stagedWeight = 0; // samples accepted into the open window (the cap closes it)
+  /**
+   * Reservation tokens (B1 item 11): a sample owed from the moment it is sampled, by token, with the session that owes it. A Postgres write capture sample is sent long after its write (after
+   * the commit, up to the capture deadline), so it is owed at sampling time (`reserve`): a crash, a child restart or an exit between the write and its line leaves the owed record above what the
+   * child received, and the child (or the next owner) books it as lost. Its line consumes the token (`send(line, token)`) and is not counted again.
+   */
+  private readonly tokens = new Map<number, string>();
+  private nextToken = 1;
+  private closing = false; // a close was tried and has not reported success: `writeOwed` renames before it flushes the directory, so a failed close may have made its record visible. No sample is accepted until a close is durable
+  private markerStray = false; // a marker write failed after it may have renamed: a record this process never counted may stand on disk, and the closing record replaces it
   private readonly kept = new Map<string, Kept>(); // by session key: what no record on disk states yet, across worker exits, respawns and stops
   private keptTimer: ReturnType<typeof setTimeout> | null = null;
   private keptDelay: number;
@@ -127,12 +158,12 @@ export class ShadowSupervisor implements MirrorTransport {
   private closedRecord = false; // a closed record was made durable for this session: later records stay closed
   private stdinRef: (NodeJS.WritableStream & { writableFinished?: boolean }) | null = null;
   private readonly drainWaiters = new Set<() => void>();
-  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk'>;
+  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle'>;
 
   constructor(opts: ShadowSupervisorOptions) {
     this.o = {
       now: Date.now, minBackoffMs: 1_000, maxBackoffMs: 60_000, maxRestarts: 5, restartWindowMs: 10 * 60_000,
-      hangMs: 60_000, stateCheckMs: 30_000, maxBufferedBytes: 8 * 1024 * 1024, maxStagedBytes: 0, retryMs: 100, writeOwed, drainMs: 2_000,
+      hangMs: 60_000, stateCheckMs: 30_000, maxBufferedBytes: 8 * 1024 * 1024, maxStagedBytes: 0, retryMs: 100, writeOwed, drainMs: 2_000, owedWindowMs: OWED_WINDOW_MS,
       ...opts,
     };
     if (!this.o.maxStagedBytes) this.o.maxStagedBytes = 2 * this.o.maxBufferedBytes;
@@ -146,64 +177,147 @@ export class ShadowSupervisor implements MirrorTransport {
   get childPid(): number | null { return this.child?.pid ?? null; }
   get restarts(): number { return this.exits.length; }
 
-  send(line: string): boolean {
+  /** Re-reads state.json at most every `stateCheckMs`; false once shadow mode is off, with this supervisor disabled and its child ended. */
+  private stateStillEnabled(now: number): boolean {
+    if (now - this.lastStateCheck < this.o.stateCheckMs) return true;
+    this.lastStateCheck = now;
+    const enabled = this.o.stillEnabled ? this.o.stillEnabled() : readShadowState(this.o.dir)?.enabled === true;
+    if (enabled) return true;
+    this.disable('stopped', 'shadow mode was turned off (state.json)', false);
+    return false;
+  }
+
+  send(line: string, token?: number): boolean {
+    const owner = token === undefined ? undefined : this.tokens.get(token);
+    if (token !== undefined) this.tokens.delete(token); // consumed whatever happens next: a refusal leaves it owed, and the child books it as pipe_unflushed at the end of its input
     if (this.disabledReason) return false;
     const now = this.o.now();
-    if (now - this.lastStateCheck >= this.o.stateCheckMs) {
-      this.lastStateCheck = now;
-      const enabled = this.o.stillEnabled ? this.o.stillEnabled() : readShadowState(this.o.dir)?.enabled === true;
-      if (!enabled) { this.disable('stopped', 'shadow mode was turned off (state.json)', false); return false; }
-    }
+    if (!this.stateStillEnabled(now)) return false;
     if (!this.child) {
       if (now < this.nextSpawnAt) return false;
       this.start();
       if (!this.child) return false;
     }
+    // A token another session owes (its worker exited or restarted, a stop) is settled by that session (pipe_unflushed, receipt_orphaned): sent to this worker it would count twice.
+    if (token !== undefined && (owner === undefined || owner !== this.session)) return true;
+    const owedAlready = token !== undefined;
     const stdin = this.child.stdin;
     if (!stdin || stdin.destroyed || !stdin.writable) return false;
     if (stdin.writableLength > this.o.maxBufferedBytes) return false;
     // Under Bun `writableLength` reads 0 and `drain` never fires while megabytes are queued, so the pipe is watched through the write callbacks. A write sample over the budget of samples still in
     // the pipe is refused (the caller counts it `send_shed`); `write()` returning false is "queued", not "refused". Other lines (reads, follower lines, answers) are never refused for size.
     const weight = sampleWeight(line);
+    if (weight > 0 && this.closing) return false; // a close is in doubt: the accepted count is fixed until one is durable; the refused sample is counted `send_shed` by the caller, like one the pipe refused
     if (weight > 0 && this.sampleBytes > this.o.maxBufferedBytes) return false;
     // Lines wait behind a staged one, whatever they are, so order holds; behind a failing owed write that wait is bounded for lines of every kind, not for samples alone.
     if (this.staged.length > 0 && this.stagedBytes > this.o.maxStagedBytes) return false;
     const entry = { bytes: line.length, weight };
+    const counted = owedAlready ? Math.max(0, weight - 1) : weight; // a reserved sample was counted when it was reserved; only the losses its line carries are new
+    if (owedAlready && counted === 0) {
+      this.flight.add(entry); if (weight > 0) this.sampleBytes += entry.bytes;
+      if (this.staged.length === 0 && !this.oweDirty && !this.windowOpen) { // the record that owes it is durable: nothing to write first
+        try { stdin.write(line, () => this.forget(entry)); } catch { this.forget(entry); return false; }
+        return true;
+      }
+      this.staged.push({ line, entry }); this.stagedBytes += line.length;
+      if (!this.windowOpen) this.scheduleFlush(); // an open window's close sends it
+      return true;
+    }
     if (weight === 0 && this.staged.length === 0) {
       this.flight.add(entry);
       try { stdin.write(line, () => this.forget(entry)); } catch { this.forget(entry); return false; }
       return true;
     }
+    // A plain sample (weight 1, no loss it carries) joins the flush window; with no window open its first sample writes the durable open marker HERE, before it is accepted (a refused marker refuses the sample). Known-loss lines, `owe`
+    // and a sample behind a flush that is already scheduled keep the per-turn flush; a window is never opened over staged lines or a pending retry (an older record kept for retry could replace its marker).
+    let windowed = false;
+    if (weight === 1 && this.o.owedWindowMs > 0 && !this.flushScheduled && !carriesKnownLoss(line)) {
+      if (this.windowOpen) windowed = true;
+      else if (this.staged.length === 0 && !this.retryTimer && !this.closedRecord && !this.childExited) { if (!this.openWindow()) return false; windowed = true; }
+    }
     this.flight.add(entry); if (weight > 0) this.sampleBytes += entry.bytes;
     this.staged.push({ line, entry }); this.stagedBytes += line.length;
-    this.acceptedWeight += weight;
-    this.scheduleFlush();
+    this.acceptedWeight += counted; this.acceptedQualifying += Math.max(0, sampleQualifyingWeight(line) - (owedAlready ? 1 : 0));
+    if (!windowed) { if (weight === 0 && this.windowOpen) return true; this.scheduleFlush(); return true; } // a line that is no sample waits behind the window's samples for its close (order holds)
+    this.stagedWeight += weight;
+    if (!this.windowTimer) { this.windowTimer = setTimeout(() => { this.windowTimer = null; this.flushStaged(); }, this.o.owedWindowMs); (this.windowTimer as { unref?: () => void }).unref?.(); }
+    if (this.stagedWeight >= OWED_WINDOW_SAMPLES) this.scheduleFlush();
     return true;
   }
+
+  /**
+   * Reserves one page or link write sample (B1 item 11): it is owed from now, before its line exists, and the returned token is handed back with its line (`send`) or to `release`.
+   * Inside an open flush window the window's durable marker covers it (a crash books the window lost); with no window open it opens one (a durable marker written here, before the
+   * write runs), and otherwise (a flush pending) the owed record is written here too, so the sample is on disk before the write runs. Null when it could not be owed (no running worker, a close in doubt, a marker that
+   * failed): the sample's line is then counted when it is sent, as before.
+   */
+  reserve(): number | null {
+    if (this.disabledReason || this.closing) return null;
+    if (!this.child) { if (this.o.now() < this.nextSpawnAt) return null; this.start(); } // as `send` does: the first sample of a session starts its worker
+    if (!this.session || !this.child) return null;
+    let windowed = false;
+    if (this.o.owedWindowMs > 0 && !this.flushScheduled) {
+      if (this.windowOpen) windowed = true;
+      else if (this.staged.length === 0 && !this.retryTimer && !this.closedRecord && !this.childExited) { if (!this.openWindow()) return null; windowed = true; }
+    }
+    this.acceptedWeight += 1; this.acceptedQualifying += 1; this.oweDirty = true;
+    if (windowed) {
+      this.stagedWeight += 1;
+      if (!this.windowTimer) { this.windowTimer = setTimeout(() => { this.windowTimer = null; this.flushStaged(); }, this.o.owedWindowMs); (this.windowTimer as { unref?: () => void }).unref?.(); }
+      if (this.stagedWeight >= OWED_WINDOW_SAMPLES) this.scheduleFlush();
+    } else this.flushStaged(); // durable before the write runs: a crash right after this returns finds the sample owed (a failed write keeps the record, marked, and retries)
+    const token = this.nextToken++;
+    this.tokens.set(token, this.session);
+    return token;
+  }
+
+  /** A reserved sample whose line will never be sent (abandoned at disconnect, its sampler gone): it stays owed, and the child books it as pipe_unflushed at the end of its input. */
+  release(token: number): void { this.tokens.delete(token); }
+
+  /** Reserved samples whose line has not come yet (a seam for tests and status). */
+  get reserved(): number { return this.tokens.size; }
 
   /**
    * Makes `n` more samples owed with no line behind them: samples the sampler could not send (a loss-only line the pipe refused) and could not record. The owed record is made durable in a later turn like any other, so status reads the session as unsettled
    * (owed above settled) until the worker books them, as `pipe_unflushed` at the end of its input or as `receipt_orphaned` by the next owner. False when there is no running worker to owe them to.
    */
   owe(n: number): boolean {
-    if (!this.session || !this.child || this.disabledReason || !Number.isInteger(n) || n < 1) return false;
-    this.acceptedWeight += n; this.oweDirty = true;
+    if (!this.session || !this.child || (this.disabledReason && !this.settling) || !Number.isInteger(n) || n < 1) return false;
+    this.acceptedWeight += n; this.acceptedQualifying += n; this.oweDirty = true; // which write each was is not known: counted as page and link writes, never as fewer
+    if (this.closing) { this.flushStaged(); return true; } // a close is in doubt: the debt is published at once with the record that closes it (the keeper retains the larger record on a failure), never held where an exit-time record could discharge a lower count
     this.scheduleFlush();
     return true;
   }
 
+  /** Writes the window's open marker (durable, through the `writeOwed` seam): `owed` is one more than accepted so far, which is the sample about to be accepted. False when the write threw (the sample is then refused). */
+  private openWindow(): boolean {
+    if (!this.session) return false;
+    const rec: OwedRecord = { v: 2, session: this.session, serving_pid: process.pid, ...(this.child?.pid ? { child_pid: this.child.pid } : {}), owed: this.acceptedWeight + 1, owed_qualifying: this.acceptedQualifying + 1, closed: false, child_exited: false, open_until: this.o.now() + this.o.owedWindowMs };
+    try { this.putOwed(rec); } catch { this.markerStray = true; this.owedWritten = ''; this.armStrayRepair(); return false; } // the marker may stand: a retry replaces it with a record that states what was accepted, with or without another sample
+    this.markerStray = false; this.owedWritten = `${this.session}:open:${rec.owed}`; this.windowOpen = true;
+    return true;
+  }
+
+  /** The window is over (its record is durable or the lines it covered were dropped): back to per-sample state. */
+  private endWindow(): void {
+    this.windowOpen = false; this.closing = false; this.stagedWeight = 0;
+    if (this.windowTimer) { clearTimeout(this.windowTimer); this.windowTimer = null; }
+  }
+
   /**
-   * Makes `n` refused samples owed whose refusal could not be written down (the sampler's lost-line append failed): with a running worker that is `owe(n)`; with none (backoff, a failed spawn) they become a kept record of a session of their own (closed, child gone), published
+   * Makes `n` refused samples owed whose refusal could not be written down (the sampler's lost-line append failed, or there is no epoch to write it under): with a running worker that is `owe(n)`; with none (backoff, a failed spawn, mirroring turned off) they become a kept record of a session of their own (closed, child gone), published
    * under the tally lock like any record and marked while it cannot be, so no refused sample lives only in memory. The next owner worker books them once, as `receipt_orphaned`.
    */
   oweRefused(n: number): boolean {
-    if (!Number.isInteger(n) || n < 1 || this.disabledReason) return false;
+    if (!Number.isInteger(n) || n < 1) return false; // mirroring that is off (a stop the send found) still owes the samples it refused: the record is published like any kept one
     if (this.session && this.child) return this.owe(n);
     const session = this.refusal ||= `r${randomBytes(8).toString('hex')}`;
     const key = sessionKey(session);
     const entry: Kept = this.kept.get(key) ?? { rec: { v: 1, session, serving_pid: process.pid, owed: 0, closed: true, child_exited: true }, marked: false };
     entry.rec!.owed += n; this.kept.set(key, entry);
-    this.holdForExit(); this.armKept(true);
+    // On disk before this returns (a hard exit runs no timer): the session's pending marker blocks status until the record is published, or else the record now.
+    if (!(entry.marked ||= this.markPending(session))) this.tickKept();
+    if (this.kept.size) { this.holdForExit(); this.armKept(true); }
     return true;
   }
 
@@ -219,9 +333,10 @@ export class ShadowSupervisor implements MirrorTransport {
    * unless the record that owes it is on disk. True when nothing is left staged.
    */
   private flushStaged(closed = false): boolean {
-    if (this.staged.length === 0 && !this.oweDirty) return true;
+    if (this.staged.length === 0 && !this.oweDirty && !this.markerStray) return true; // a stray marker is replaced even when nothing is staged
+    if (this.windowOpen) this.closing = true; // before the write: it may rename and then throw (see `closing`)
     if (!this.writeOwedRecord(closed)) { this.scheduleRetry(); return false; }
-    this.oweDirty = false;
+    this.oweDirty = false; this.markerStray = false; this.endWindow();
     const stdin = this.child?.stdin;
     const lines = this.staged; this.staged = []; this.stagedBytes = 0;
     for (const { line, entry } of lines) {
@@ -233,6 +348,13 @@ export class ShadowSupervisor implements MirrorTransport {
     return true;
   }
 
+  /** A marker that may stand with nothing staged behind it has no flush coming: this timer replaces it with the record of what was accepted (nothing), so a quiet process does not stay unsettled. It keeps its own timer: a pending retry makes `send` skip the window. */
+  private armStrayRepair(): void {
+    if (this.strayTimer) return;
+    this.strayTimer = setTimeout(() => { this.strayTimer = null; if (this.markerStray && !this.windowOpen) this.flushStaged(); } /* a failed write schedules its own retry */, this.o.retryMs);
+    (this.strayTimer as { unref?: () => void }).unref?.();
+  }
+
   private scheduleRetry(): void {
     if (this.retryTimer) return;
     this.retryTimer = setTimeout(() => { this.retryTimer = null; this.flushStaged(); }, this.o.retryMs);
@@ -241,24 +363,43 @@ export class ShadowSupervisor implements MirrorTransport {
 
   /**
    * Makes the owed record for the current session durable (once per distinct content). False when it could not be written: the exact record is then kept (`keep`) and its marker is made, so status blocks and the record is retried until it is on disk, whatever
-   * the worker does. `locked`: the write takes the tally lock (a record written after its worker may be gone is one a remover could be judging); it always does when no worker is live, the child has exited or a record is kept for the session.
+   * the worker does. Every write takes the tally lock and judges the file read again there (`putOwed`).
    */
-  private writeOwedRecord(closed = false, childExited = false, locked = false): boolean {
+  private writeOwedRecord(closed = false, childExited = false): boolean {
     if (!this.session) return true;
     const kept = this.kept.get(sessionKey(this.session))?.rec; // a retained record's lifecycle flags only ever go up: a later write for the session cannot take back an exit or a close
     const exited = childExited || this.childExited || kept?.child_exited === true;
     closed ||= this.closedRecord || kept?.closed === true;
-    const mark = `${this.session}:${this.acceptedWeight}:${closed}:${exited}`;
+    const mark = `${this.session}:${this.acceptedWeight}:${this.acceptedQualifying}:${closed}:${exited}`;
     if (this.owedWritten === mark) return true;
-    locked ||= !this.child || exited || this.kept.has(sessionKey(this.session)); // a record written with no live worker, after the child's exit, or for a session whose record is already kept is one a remover may be judging: every such write takes the lock (a timeout is a failed write: kept and retried). A live worker's own session is settled by that worker, which is why the close at a drain stays unlocked
-    const rec: OwedRecord = { v: 1, session: this.session, serving_pid: process.pid, ...(this.child?.pid ? { child_pid: this.child.pid } : {}), owed: this.acceptedWeight, closed, child_exited: exited };
+    const rec: OwedRecord = { v: 1, session: this.session, serving_pid: process.pid, ...(this.child?.pid ? { child_pid: this.child.pid } : {}), owed: this.acceptedWeight, owed_qualifying: this.acceptedQualifying, closed, child_exited: exited };
     try {
-      if (locked) withTallyLock(this.o.dir, () => this.o.writeOwed(this.o.dir, rec), KEPT_LOCK_WAIT_MS); else this.o.writeOwed(this.o.dir, rec);
-      this.owedWritten = mark; this.closedRecord = closed; this.childExited = exited;
+      this.putOwed(rec);
+      this.owedWritten = mark; this.closedRecord = closed; this.childExited = exited; this.markerStray = false; // a full record replaced any marker this process left
       const entry = this.kept.get(sessionKey(this.session));
       if (entry) { entry.rec = null; this.armKept(true); } // the record is durable: only its marker is left to clear
       return true;
     } catch { this.keep(rec); return false; }
+  }
+
+  /**
+   * The one way this process writes the session's owed file (the open marker, every full record, the keeper's publication). While the session's worker is running nothing can book its marker (an owner books it only once the worker exited or its pid is gone),
+   * so the file is ours alone and the write takes no lock: a worker saving every few milliseconds holds the lock too often for a close at the end of the CLI to wait for it. Otherwise (no live worker, its exit seen, a record kept for the session) the write takes the
+   * tally lock and judges the file read again there: a tombstone an older build left in the session's own file (v:2, `booked_epoch`) is never replaced by a record of ours, it stays v:2 with the larger `owed`. This version keeps the older-reader blocker of a booked window in a file of its own
+   * (`write-owed.window-lost-<session>.json`), which this process never writes and no path of it can replace, so the lock-free write above cannot drop it. The next owner pass books
+   * the rest. A file that is there and cannot be read is a failed write (the caller keeps the record and retries): it may be a tombstone. A lock that stays held is a failed write too.
+   */
+  private putOwed(rec: OwedRecord): void {
+    const live = this.child?.pid !== undefined && this.child.pid > 1 && !rec.child_exited && !this.kept.has(sessionKey(rec.session)) && running(this.child.pid);
+    if (live) this.o.writeOwed(this.o.dir, rec); else withTallyLock(this.o.dir, () => this.publishLocked(rec), KEPT_LOCK_WAIT_MS);
+  }
+
+  /** `putOwed` with the caller already holding the tally lock. */
+  private publishLocked(rec: OwedRecord): void {
+    const cur = readOwed(this.o.dir, rec.session);
+    if (cur === 'unreadable') throw new Error(`the owed record of ${rec.session} cannot be read: not written over`);
+    if (cur !== null && cur.v === 2 && cur.booked_epoch !== undefined) this.o.writeOwed(this.o.dir, { ...cur, owed: Math.max(cur.owed, rec.owed), owed_qualifying: Math.min(Math.max(cur.owed, rec.owed), Math.max(cur.owed_qualifying ?? cur.owed, rec.owed_qualifying ?? rec.owed)), child_exited: cur.child_exited || rec.child_exited });
+    else this.o.writeOwed(this.o.dir, rec);
   }
 
   /** Keeps `rec` until it is durable and publishes its marker now (the first failure, live worker or not). */
@@ -294,8 +435,8 @@ export class ShadowSupervisor implements MirrorTransport {
       try {
         withTallyLock(this.o.dir, () => {
           if (entry.rec) {
-            const rec = entry.rec; this.o.writeOwed(this.o.dir, rec); entry.rec = null; if (key === this.refusal) this.refusal = '';
-            if (this.session === rec.session) { this.owedWritten = `${rec.session}:${rec.owed}:${rec.closed}:${rec.child_exited}`; this.closedRecord = rec.closed; this.childExited = rec.child_exited; } // the live session's own record: not written again by its next flush
+            const rec = entry.rec; this.publishLocked(rec); entry.rec = null; if (key === this.refusal) this.refusal = '';
+            if (this.session === rec.session) { this.owedWritten = `${rec.session}:${rec.owed}:${rec.owed_qualifying ?? rec.owed}:${rec.closed}:${rec.child_exited}`; this.closedRecord = rec.closed; this.childExited = rec.child_exited; } // the live session's own record: not written again by its next flush
           }
           rmSync(pendingPath(this.o.dir, key), { force: true }); entry.marked = false; flushDirectory(this.o.dir); // unlinked: if the flush throws the entry is retried, and a later failed write makes its marker again
         }, KEPT_LOCK_WAIT_MS);
@@ -336,7 +477,7 @@ export class ShadowSupervisor implements MirrorTransport {
    * exit came from anywhere else. A record that cannot be written leaves the older one on disk: the child that settles the session books only what that one owes (a count that is too low, never a hidden mismatch).
    */
   closeOwed(): void {
-    if (!this.session || !this.child || this.acceptedWeight === 0) return; // a session whose worker is gone has its record kept (`keep`), not closed again here
+    if (!this.session || !this.child || (this.acceptedWeight === 0 && !this.markerStray)) return; // a session whose worker is gone has its record kept (`keep`), not closed again here
     this.flushStaged(true);
     this.writeOwedRecord(true);
   }
@@ -345,7 +486,9 @@ export class ShadowSupervisor implements MirrorTransport {
   private dropStaged(): void {
     const lines = this.staged; this.staged = []; this.stagedBytes = 0;
     for (const { entry } of lines) this.forget(entry);
+    this.endWindow();
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+    if (this.strayTimer) { clearTimeout(this.strayTimer); this.strayTimer = null; }
   }
 
   /**
@@ -418,7 +561,7 @@ export class ShadowSupervisor implements MirrorTransport {
 
   private fault(kind: ShadowFault['kind'], detail: string): void {
     // The epoch current when the fault happened (evidence-epoch.ts), so the status counts child exits per epoch.
-    const epoch_id = readEpoch(this.o.dir)?.epoch_id;
+    const epoch_id = readEpochRaw(this.o.dir)?.epoch_id;
     const fault: ShadowFault = { ts: new Date(this.o.now()).toISOString(), kind, detail, ...(epoch_id ? { epoch_id } : {}) };
     try { (this.o.recordFault ?? ((f: ShadowFault) => appendFault(this.o.dir, f)))(fault); } catch { /* disk */ }
   }
@@ -427,7 +570,10 @@ export class ShadowSupervisor implements MirrorTransport {
     if (this.disabledReason) return;
     this.disabledReason = reason;
     if (record) this.fault(reason === 'privacy_diverged' ? 'privacy_pause' : 'mirroring_disabled', `${reason}: ${detail}`);
-    this.stop();
+    this.settling = !!this.o.settle; // set before the settle runs: its final handoff may owe what it could not record
+    const settled = this.o.settle?.(); // every send is refused from here; a read-back still running records its sample lost before the input ends
+    const end = (): void => { this.settling = false; this.stop(); };
+    if (settled) void settled.then(end, end); else end();
   }
 
   private start(): void {
@@ -443,7 +589,7 @@ export class ShadowSupervisor implements MirrorTransport {
       });
       this.child = child;
       this.stdinRef = child.stdin as never;
-      this.dropStaged(); this.oweDirty = false; this.session = session; this.acceptedWeight = 0; this.owedWritten = ''; this.childExited = false; this.closedRecord = false;
+      this.dropStaged(); this.oweDirty = false; this.markerStray = false; this.session = session; this.tokens.clear(); this.acceptedWeight = 0; this.acceptedQualifying = 0; this.owedWritten = ''; this.childExited = false; this.closedRecord = false;
       liveSupervisors.add(this); watchProcessExit();
       this.controlBuffer = '';
       this.lastHeartbeat = this.o.now();
@@ -457,6 +603,7 @@ export class ShadowSupervisor implements MirrorTransport {
       child.on('error', (error) => { this.fault('spawn_failed', error instanceof Error ? error.name : 'unknown'); this.onExit(child, null, 'error'); });
       child.on('exit', (code, signal) => this.onExit(child, code, signal));
       this.armWatchdog();
+      try { this.o.onStart?.(); } catch { /* best effort */ }
     } catch (error) {
       this.child = null;
       this.fault('spawn_failed', error instanceof Error ? error.name : 'unknown');
@@ -505,7 +652,7 @@ export class ShadowSupervisor implements MirrorTransport {
 
   private onExit(child: ChildProcess | null, code: number | null, signal: string | null): void {
     if (child && this.child !== child) return;
-    if (child && this.acceptedWeight > 0) this.writeOwedRecord(false, true, true); // durable before anything about this session is reset (or kept, marked and retried): the next owner worker settles what the dead child never did
+    if (child && (this.acceptedWeight > 0 || this.markerStray)) this.writeOwedRecord(false, true); // durable before anything about this session is reset (or kept, marked and retried): the next owner worker settles what the dead child never did
     this.dropStaged(); this.oweDirty = false; // nothing queued is left for a flush to write: the exit-time record (written or kept) already states everything accepted
     this.child = null; if (this.kept.size === 0) liveSupervisors.delete(this);
     this.clearWatchdog();
@@ -529,8 +676,13 @@ export class ShadowSupervisor implements MirrorTransport {
     (this.watchdog as { unref?: () => void }).unref?.();
   }
 
-  /** Kills a child that sent no heartbeat within hangMs. Public for tests. */
+  /**
+   * The watchdog's check. It ends the child when shadow mode was turned off (the same state.json check `send` makes, so an idle
+   * process that sends nothing still lets go of the store after `stop`), and kills a child that sent no heartbeat within
+   * hangMs. Public for tests.
+   */
   checkHang(): void {
+    if (this.disabledReason || !this.stateStillEnabled(this.o.now())) return;
     const child = this.child;
     if (!child || this.o.now() - this.lastHeartbeat < this.o.hangMs) return;
     this.fault('child_hung', `no heartbeat for ${Math.round((this.o.now() - this.lastHeartbeat) / 1000)}s`);

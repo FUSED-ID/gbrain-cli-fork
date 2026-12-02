@@ -4,6 +4,9 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 
+/** GST-4183: the job an approved restricted purge runs as; it purges only its purge_targets, none when they are missing. */
+export const APPROVED_PURGE_JOB = 'purge-approved';
+
 export function makePurgeHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     const scope = (typeof job.data.scope === 'string' && ['pages', 'sources', 'all'].includes(job.data.scope))
@@ -12,7 +15,8 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
     const dryRun = !!job.data.dryRun;
     const olderThanHours = job.data.olderThanHours;
     if (typeof olderThanHours !== 'number' || !Number.isFinite(olderThanHours) || olderThanHours < 0) throw new Error('olderThanHours is required');
-    if (!dryRun && job.data.confirm !== 'yes-i-mean-it') throw new Error('refusing purge without explicit consent');
+    const approvedJob = job.name === APPROVED_PURGE_JOB || (job.name === undefined && Array.isArray(job.data.purge_targets));
+    if (!dryRun && !approvedJob && job.data.confirm !== 'yes-i-mean-it') throw new Error('refusing purge without explicit consent');
     let pagesPurged = 0;
     let pagesBlocked: Array<{ source_id: string; slug: string; reason: string }> = [];
     let pagesError: string | undefined;
@@ -22,7 +26,10 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
         pagesPurged = (await engine.purgeDeletedPages(olderThanHours, dryRun ? { dryRun: true } : undefined)).count;
       } else {
         // #7130: keep managed sync tombstones with no live twin, like the cycle phase.
-        const result = await (await import('../../persistence/purge-deleted.ts')).purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true });
+        // GST-4183: a job an agent queued inside the restore window carries the pages its owner approved (guardPurgeJob).
+        const { approvedPurgeFilter, purgeDeletedPagesCoordinated } = await import('../../persistence/purge-deleted.ts');
+        const targets = Array.isArray(job.data.purge_targets) ? job.data.purge_targets.filter((t): t is string => typeof t === 'string') : job.name === APPROVED_PURGE_JOB ? [] : null;
+        const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, ...(targets ? { only: approvedPurgeFilter(targets) } : {}) });
         pagesPurged = result.count; pagesBlocked = result.blocked; pagesError = result.error?.message;
       }
     }

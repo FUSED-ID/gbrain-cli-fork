@@ -192,6 +192,17 @@
           "src-a"
         ]
       },
+      "countDefaultSourceSplit#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "countPagesBy#grouped+since+remote": {
         "flagOffLanes": [
           "pool"
@@ -1857,6 +1868,17 @@
         ],
         "flagOnScopes": []
       },
+      "listActiveSourceConfigs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listActiveTakesForPages#allowList": {
         "flagOffLanes": [
           "pool"
@@ -2190,6 +2212,32 @@
         ],
         "flagOnScopes": []
       },
+      "listKnownNames#person": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
+      },
+      "listKnownNames#remote": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
+      },
       "listLinkSources#default": {
         "flagOffLanes": [
           "pool"
@@ -2228,6 +2276,17 @@
         "flagOnScopes": [
           "src-a,src-b"
         ]
+      },
+      "listLocalPathSources#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
       },
       "listPages#default": {
         "flagOffLanes": [
@@ -2425,6 +2484,17 @@
         ]
       },
       "listSourceLocalPaths#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listSourceRoutingRows#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -2669,6 +2739,17 @@
         "flagOnScopes": []
       },
       "markPagesExtractedBatch#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "markSourceSynced#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -3925,7 +4006,7 @@
       }
     },
     "static": {
-      "callSites": 36,
+      "callSites": 37,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
@@ -3947,6 +4028,7 @@
         "listChunklessPagesWithContent": 1,
         "listCorpusSample": 1,
         "listEmbeddingStateRows": 1,
+        "listKnownNames": 1,
         "listLinkSources": 1,
         "listPages": 1,
         "listPrefixSampledPages": 1,
@@ -4010,6 +4092,7 @@
         "consolidateFact": "none",
         "cosinesByChunkIds": "none",
         "countChunklessPagesWithContent": "direct",
+        "countDefaultSourceSplit": "none",
         "countFactFingerprintLeftovers": "none",
         "countKeywordPages": "direct",
         "countLegacyDerivedPages": "none",
@@ -4156,6 +4239,7 @@
         "hasDrainableProjectionJob": "none",
         "hasExtractedEvents": "none",
         "hasLabelledOnlyMember": "none",
+        "hasNonOwnerAccessHolder": "none",
         "hasNotifierCoverage": "none",
         "hasPersistenceTable": "none",
         "hasSupersedeEdges": "none",
@@ -4195,6 +4279,7 @@
         "listAccessPolicySourceIds": "none",
         "listAccessTokens": "none",
         "listActiveAccessMembers": "none",
+        "listActiveSourceConfigs": "none",
         "listActiveTakesForPages": "none",
         "listAllPageRefs": "none",
         "listAllSources": "none",
@@ -4240,9 +4325,11 @@
         "listGuestSourceIds": "none",
         "listHeldFenceCells": "none",
         "listIdentityDecisions": "none",
+        "listKnownNames": "direct",
         "listLinkSources": "direct",
         "listLiveChunksByIds": "none",
         "listLiveTakesByIds": "none",
+        "listLocalPathSources": "none",
         "listManagedRootBindings": "none",
         "listMemoryProposalRows": "none",
         "listNearestFactsForPurge": "none",
@@ -4275,6 +4362,8 @@
         "listSlotRows": "none",
         "listSlugAliases": "none",
         "listSourceLocalPaths": "none",
+        "listSourceRecords": "none",
+        "listSourceRoutingRows": "none",
         "listStaleChunkVectors": "none",
         "listStaleChunks": "direct",
         "listStaleFrontmatterKeyPages": "direct",
@@ -4315,6 +4404,7 @@
         "markNeedsRederive": "none",
         "markPagesAttendanceBlocked": "none",
         "markPagesExtractedBatch": "none",
+        "markSourceSynced": "none",
         "matchTakeRows": "none",
         "mergeOntologyFact": "none",
         "migrateFactsToCanonical": "none",
@@ -4325,6 +4415,7 @@
         "openPageEmbeddingHold": "none",
         "ownRawRead": "none",
         "ownerOnlyMarkTriggers": "none",
+        "ownsSchemaTables": "none",
         "pageAwaitsRederive": "none",
         "pageCollapseFacts": "none",
         "pagesLinkingTo": "none",
@@ -4372,7 +4463,9 @@
         "readFenceOverlayRows": "none",
         "readFieldUsageSamples": "none",
         "readFolderAccess": "none",
+        "readGuestSourceRow": "none",
         "readHealthMemoClock": "none",
+        "readIgnoredPrivacyLabelPages": "none",
         "readJournalLimitRows": "none",
         "readLedgerSource": "none",
         "readLinkContextMatches": "none",
@@ -4380,6 +4473,7 @@
         "readLinkTargetPages": "none",
         "readLinkedMember": "none",
         "readLiveMember": "none",
+        "readLivePageFrontmatter": "none",
         "readLivePageIdBySlug": "none",
         "readLiveStoredBody": "none",
         "readLocalWriterRow": "none",

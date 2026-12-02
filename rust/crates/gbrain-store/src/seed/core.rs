@@ -52,6 +52,7 @@ static SOURCES: Relation = Relation {
         ("incarnation", Kept),
         ("created_at", Kept),
         ("chunker_version", Kept),
+        ("last_commit", Kept),
         ("trust_frontmatter_overrides", Unmapped(Some("false"))),
         ("purge_epoch", Unmapped(Some("0"))),
     ],
@@ -74,10 +75,13 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
         upstream_checked_at_us: None,
         upstream_commit: None,
         upstream_behind: None,
-        last_commit: None,
+        last_commit: row.text("last_commit"),
         newest_content_at_us: None,
         purge_epoch: 0,
     };
+    // A source row does not say whether the primary's sources trigger ran: a write that left `config` alone (a sync
+    // timestamp) holds nothing there, and a restore can leave an owner-only source the primary never held for. So the row
+    // holds nothing here; the seed, the follow and the reconcile copy the primary's own flag (`seedOwnerOnlyHeld`).
     let stored = read_source(&*tx, &record.id)?;
     if stored.is_some_and(|s| serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()) {
         return Ok(Outcome::Skipped);
