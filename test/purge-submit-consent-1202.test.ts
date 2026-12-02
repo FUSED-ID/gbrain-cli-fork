@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -48,7 +48,9 @@ describe('purge submit consent', () => {
     await asOwner(() => op('put_page').handler(localCtx(engine), { slug: 'notes/submit-consent', request_id: randomUUID(), content: '---\ntitle: submit consent\ntype: note\n---\nA note.' }));
     const revision = (await engine.readPageSnapshot('notes/submit-consent', { sourceId: 'default', includeDeleted: true }))!.revision;
     await asOwner(() => op('delete_page').handler(localCtx(engine), { slug: 'notes/submit-consent', expected_revision: revision, request_id: randomUUID() }));
-  });
+  }, 120_000);
+
+  afterEach(async () => { await engine?.disconnect(); }, 60_000);
 
   test('jobs submit refuses before policy without consent, then claims and enqueues with consent', async () => {
     const base = { scope: 'pages', olderThanHours: 0, confirm: 'yes-i-mean-it' };
