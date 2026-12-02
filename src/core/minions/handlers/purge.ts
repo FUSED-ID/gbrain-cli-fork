@@ -15,8 +15,7 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
     const dryRun = !!job.data.dryRun;
     const olderThanHours = job.data.olderThanHours;
     if (typeof olderThanHours !== 'number' || !Number.isFinite(olderThanHours) || olderThanHours < 0) throw new Error('olderThanHours is required');
-    const approvedJob = job.name === APPROVED_PURGE_JOB || (job.name === undefined && Array.isArray(job.data.purge_targets));
-    if (!dryRun && !approvedJob && job.data.confirm !== 'yes-i-mean-it') throw new Error('refusing purge without explicit consent');
+    if (!dryRun && job.data.confirm !== 'yes-i-mean-it') throw new Error('refusing purge without explicit consent');
     let pagesPurged = 0;
     let pagesBlocked: Array<{ source_id: string; slug: string; reason: string }> = [];
     let pagesError: string | undefined;

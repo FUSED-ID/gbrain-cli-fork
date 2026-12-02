@@ -91,7 +91,7 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
       expect(approvalIdOf(byCli)).toBe(approvalId);
       await approveAction(engine, approvalId, { probe: owner });
       await putAndDelete('notes/job-later');
-      const forged = { scope: 'pages', olderThanHours: 0, approval_id: approvalId, purge_targets: ['default/notes/job-later@2000-01-01T00:00:00.000Z'] };
+      const forged = { scope: 'pages', olderThanHours: 0, approval_id: approvalId, purge_targets: ['default/notes/job-later@2000-01-01T00:00:00.000Z'], confirm: 'yes-i-mean-it' };
       const job = await asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: forged })) as { id: number };
       expect(await purgeJobs()).toBe(before + 1);
       const data = await jobData(job.id);
@@ -112,7 +112,7 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
       await putAndDelete('notes/replay-target');
       const queue = new MinionQueue(engine);
       const finished = async (name: string, data: Record<string, unknown>) => {
-        const job = await queue.add(name, data);
+        const job = await queue.add(name, data, undefined, { allowProtectedSubmit: true });
         await engine.executeRaw("UPDATE minion_jobs SET status = 'completed', attempts_started = 1, attempts_made = 1, started_at = now(), finished_at = now() WHERE id = $1", [job.id]);
         return job.id;
       };
@@ -156,7 +156,7 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
       const held = await caught(() => asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0 } })));
       expect(code(held)).toBe('policy_approval_required');
       await approveAction(engine, approvalIdOf(held), { probe: owner });
-      const job = await asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0, approval_id: approvalIdOf(held) } })) as { id: number };
+      const job = await asAgent(() => op('submit_job').handler(localCtx(engine), { name: 'purge', data: { scope: 'pages', olderThanHours: 0, approval_id: approvalIdOf(held), confirm: 'yes-i-mean-it' } })) as { id: number };
       const stored = (await engine.executeRaw<{ name: string }>('SELECT name FROM minion_jobs WHERE id = $1', [job.id]))[0]!;
       expect(stored.name).not.toBe('purge');
       const queue = new MinionQueue(engine);

@@ -28,6 +28,7 @@ export const PROTECTED_JOB_NAMES: ReadonlySet<string> = new Set([
   // through the worker. Protecting the name restores the local-only boundary
   // the operation already claimed to have.
   'purge',
+  'purge-approved',
   // R4, 2026-09-17. Both queued autopilot jobs own broad maintenance
   // surfaces and are submitted by trusted in-process scheduler paths only; a
   // remote admin token must not be able to enqueue either automatic cycle.
@@ -107,6 +108,7 @@ export const PROTECTED_JOB_NAMES: ReadonlySet<string> = new Set([
  */
 export const PURGE_GATED_JOB_NAMES: ReadonlySet<string> = new Set([
   'purge',
+  'purge-approved',
   'autopilot-cycle',
   'autopilot-global-maintenance',
 ]);

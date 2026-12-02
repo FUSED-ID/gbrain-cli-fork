@@ -185,8 +185,8 @@ for (const kind of testBackends()) describe('3c-B carried items (' + kind + ', r
     await putAndDelete('notes/legacy-target');
     const ms = (await engine.executeRaw<{ deleted_at: string }>("SELECT deleted_at::text AS deleted_at FROM pages WHERE slug = 'notes/legacy-target'"))[0]!.deleted_at;
     const legacy = 'default/notes/legacy-target@' + new Date(ms).toISOString();
-    const job = await new MinionQueue(engine).add('purge-approved', { scope: 'pages', olderThanHours: 0, purge_targets: [legacy] });
-    await makePurgeHandler(engine)({ name: 'purge-approved', data: { scope: 'pages', olderThanHours: 0, purge_targets: [legacy] } } as never);
+    const job = await new MinionQueue(engine).add('purge-approved', { scope: 'pages', olderThanHours: 0, purge_targets: [legacy], confirm: 'yes-i-mean-it' }, undefined, { allowProtectedSubmit: true });
+    await makePurgeHandler(engine)({ name: 'purge-approved', data: { scope: 'pages', olderThanHours: 0, purge_targets: [legacy], confirm: 'yes-i-mean-it' } } as never);
     expect(job.id).toBeGreaterThan(0);
     expect(await rows('notes/legacy-target')).toBe(1);
   });
