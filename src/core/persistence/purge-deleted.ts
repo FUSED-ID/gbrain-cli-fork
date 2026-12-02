@@ -196,6 +196,7 @@ export async function guardPurgeSet(ctx: OperationContext, params: Record<string
  */
 export async function guardPurgeJob(engine: BrainEngine, data: Record<string, unknown>): Promise<{ name: string; data: Record<string, unknown>; release?: () => Promise<boolean> }> {
   const { purge_targets: _submitted, approval_id: approvalId, ...rest } = data;
+  if (rest.dryRun) return { name: 'purge', data: rest };
   if (rest.scope === 'sources' || !(await import('../policy/effects.ts')).purgeInsideRestoreWindow(rest.olderThanHours)) return { name: 'purge', data: rest };
   const hours = rest.olderThanHours as number;
   const approved = await guardPurgeSet({ engine, remote: false } as never, { older_than_hours: hours, ...(typeof approvalId === 'string' ? { approval_id: approvalId } : {}) },
