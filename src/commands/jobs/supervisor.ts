@@ -17,7 +17,7 @@ const SUPERVISOR_WORKER_NAMES = new Set([
   'doctor-refresh', 'integrity', 'purge', 'synthesize', 'patterns', 'consolidate', 'extract_facts',
   'resolve_symbol_edges', 'recompute_emotional_weight', 'extract-atoms-drain', 'embed-backfill',
   'connector-sync', 'extract-ner', 'extract-takes-from-pages', 'extract-timeline-from-meetings',
-  'embed-catch-up', 'unify-types', 'skillopt',
+  'embed-catch-up', 'unify-types', 'skillopt', 'purge-approved',
 ]);
 
 function refuseSupervisorOnly(jsonMode: boolean): never {
