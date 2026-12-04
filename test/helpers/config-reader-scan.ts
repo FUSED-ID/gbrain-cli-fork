@@ -153,16 +153,23 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
 
   const configReceiverRoots = new Set(['brain', 'ctx', 'db', 'eng', 'engine', 'env', 'reader', 'target', 'tx', 'configImpl', 'r']);
 
-  const receiverRoot = (raw: ts.Expression): ts.Identifier | ts.ThisExpression | null => {
+  const receiverRoot = (raw: ts.Expression): ts.Identifier | null => {
     let e = strip(raw);
     while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = e.expression;
-    return ts.isIdentifier(e) || ts.isThis(e) ? e : null;
+    return ts.isIdentifier(e) ? e : null;
+  };
+
+  const receiverIsThis = (raw: ts.Expression): boolean => {
+    let e = strip(raw);
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = e.expression;
+    return e.kind === ts.SyntaxKind.ThisKeyword;
   };
 
   /** The source uses these names for BrainEngine or its deliberate reader proxies. */
   const isConfigReaderReceiver = (raw: ts.Expression): boolean => {
     const root = receiverRoot(raw);
-    if (!root || ts.isThis(root)) return true;
+    if (receiverIsThis(raw)) return true;
+    if (!root) return false;
     if (!configReceiverRoots.has(root.text)) return false;
     const binding = lookup(root, fileOf(root), 0);
     if (!binding) return true;
