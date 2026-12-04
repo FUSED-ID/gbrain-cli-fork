@@ -428,27 +428,53 @@ describe('L16 batch D1 guard parity and all-or-nothing writes on PGLite', () => 
       }, { sourceId: 'default' });
     }
 
+    // Absent targets: no page in either source, so each of their private candidates is absent too.
+    for (let i = 0; i < 20; i++) slugs.push(`notes/l16-absent-${i}`);
     const targets = slugs.map(slug => ({ requestedSourceId: 'default', slug }));
     const listSourcesSpy = spyOn(engine, 'listAllSources');
     const getConfigSpy = spyOn(engine, 'getConfigValues');
     const getPageSpy = spyOn(engine, 'getPage');
+    const snapshotSpy = spyOn(engine, 'readPageSnapshot');
     const snapshotBatchSpy = spyOn(engine, 'readPageSnapshotsBatch');
     const rawSpy = spyOn(engine, 'executeRaw');
 
     try {
       const routes = await enforcePrivatePageWriteBatch(engine, targets);
-      expect(routes).toHaveLength(40);
+      expect(routes).toHaveLength(60);
       expect(getPageSpy).toHaveBeenCalledTimes(0);
+      // No per-slug fallback for absent pages: absence in the batch answer is the answer.
+      expect(snapshotSpy).toHaveBeenCalledTimes(0);
       expect(listSourcesSpy).toHaveBeenCalledTimes(1);
       expect(getConfigSpy).toHaveBeenCalledTimes(1);
       expect(snapshotBatchSpy).toHaveBeenCalledTimes(2);
+      expect(rawSpy.mock.calls.filter(call => String(call[0]).includes('WITH chosen AS'))).toHaveLength(0);
     } finally {
       listSourcesSpy.mockRestore();
       getConfigSpy.mockRestore();
       getPageSpy.mockRestore();
+      snapshotSpy.mockRestore();
       snapshotBatchSpy.mockRestore();
       rawSpy.mockRestore();
     }
+  });
+
+  test('batch guard query count does not grow with absent targets on PGLite', async () => {
+    const counts: number[] = [];
+    for (const n of [1, 10, 40]) {
+      const targets = Array.from({ length: n }, (_, i) => ({ requestedSourceId: 'default', slug: `notes/l16-missing-${n}-${i}` }));
+      const rawSpy = spyOn(engine, 'executeRaw');
+      const snapshotSpy = spyOn(engine, 'readPageSnapshot');
+      try {
+        const routes = await enforcePrivatePageWriteBatch(engine, targets);
+        expect(routes).toHaveLength(n);
+        expect(snapshotSpy).toHaveBeenCalledTimes(0);
+        counts.push(rawSpy.mock.calls.length);
+      } finally {
+        rawSpy.mockRestore();
+        snapshotSpy.mockRestore();
+      }
+    }
+    expect(new Set(counts).size).toBe(1);
   });
 
   test('empty source_id in addTimelineEntriesBatch is guarded as default source', async () => {
@@ -501,7 +527,8 @@ describe('L16 batch D1 guard on PostgresEngine (fake postgres.js wire trace)', (
           const sourceId = sourceIds[index];
           const requested = requestedPages.find(row => sourceId === 'default' && row.slug === slug);
           const livePrivate = sourceId === 'lg-private' && privateLive.has(slug);
-          if (!requested && !livePrivate) return [];
+          // Real Postgres answers every covered ref: an absent page is a row with a null id (LEFT JOIN).
+          if (!requested && !livePrivate) return [{ batch_n: index + 1, batch_slug: slug, batch_source_id: sourceId, id: null }];
           return [{
             batch_n: index + 1, batch_slug: slug, batch_source_id: sourceId, id: index + 1,
             source_id: sourceId, slug, type: requested?.type ?? 'person', title: requested?.title ?? 'Private page',
@@ -576,6 +603,8 @@ describe('L16 batch D1 guard on PostgresEngine (fake postgres.js wire trace)', (
       expect(statements.filter(s => s.text.includes('SELECT id, name, local_path, last_sync_at, config'))).toHaveLength(1);
       expect(statements.filter(s => s.text.includes('FROM config'))).toHaveLength(1);
       expect(statements.filter(s => s.text.includes('WITH wanted AS'))).toHaveLength(2);
+      // Every private candidate of every public page is absent; none may fall back to a per-slug snapshot read.
+      expect(statements.filter(s => s.text.includes('WITH chosen AS'))).toHaveLength(0);
       expect(statements.filter(s => s.text.includes('SELECT slug, type, title FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])'))).toHaveLength(0);
       expect(statements.filter(s => s.text.includes('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL'))).toHaveLength(0);
       expect(statements.filter(s => s.text.includes('INSERT INTO timeline_entries'))).toHaveLength(1);

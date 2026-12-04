@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from './engine.ts';
+import type { PageSnapshot } from './page-state/types.ts';
 import { gbrainPath } from './config.ts';
 import { parseSourceConfig } from './sources-load.ts';
 import { isPersonSlug } from './slug-namespace.ts';
@@ -411,6 +412,40 @@ function privatePageWriteRefusalError(slug: string, sourceId: string, reason: Pr
   return new Error(`private-write routing is ARMED: routed page write for '${slug}' must land in private source '${sourceId}' (${reason}).`);
 }
 
+/**
+ * Source-scoped exact snapshots for one source's slugs, read through `readPageSnapshotsBatch` (which binds the
+ * source for Postgres RLS). Each statement answers a leading run of refs (`covered`, at least one); an absent page
+ * in that run has no snapshot, and its absence stands: no per-slug re-read, so the query count follows the byte
+ * budget of the bodies, never the number of absent slugs. An engine without the batch member reads each slug.
+ */
+async function readScopedSnapshots(
+  engine: BrainEngine,
+  sourceId: string,
+  slugs: string[],
+  includeDeleted: boolean,
+): Promise<Map<string, PageSnapshot>> {
+  const out = new Map<string, PageSnapshot>();
+  if (typeof engine.readPageSnapshotsBatch !== 'function') {
+    for (const slug of slugs) {
+      const snapshot = await engine.readPageSnapshot(slug, { sourceId, ...(includeDeleted ? { includeDeleted: true } : {}) });
+      if (snapshot) out.set(slug, snapshot);
+    }
+    return out;
+  }
+  const refs = slugs.map(slug => ({ slug, sourceId }));
+  for (let start = 0; start < refs.length;) {
+    const run = refs.slice(start);
+    const batch = await engine.readPageSnapshotsBatch(run, { ...(includeDeleted ? { includeDeleted: true } : {}), absentIsNull: true });
+    const covered = Math.min(run.length, Math.max(1, batch.covered));
+    for (const ref of run.slice(0, covered)) {
+      const snapshot = batch.snapshots.get(`${sourceId}\u0000${ref.slug}`);
+      if (snapshot) out.set(ref.slug, snapshot);
+    }
+    start += covered;
+  }
+  return out;
+}
+
 async function readRequestedPageMetaBatch(
   engine: BrainEngine,
   sourceId: string,
@@ -418,14 +453,8 @@ async function readRequestedPageMetaBatch(
 ): Promise<Map<string, { type?: string; title?: string }>> {
   const out = new Map<string, { type?: string; title?: string }>();
   if (slugs.length === 0) return out;
-  const refs = slugs.map(slug => ({ slug, sourceId }));
-  const snapshots = typeof engine.readPageSnapshotsBatch === 'function'
-    ? (await engine.readPageSnapshotsBatch(refs, { includeDeleted: true, absentIsNull: true })).snapshots
-    : new Map();
-  for (const slug of slugs) {
-    const snapshot = snapshots.get(`${sourceId}\u0000${slug}`)
-      ?? await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-    if (snapshot) out.set(slug, { type: snapshot.page.type, title: snapshot.page.title });
+  for (const [slug, snapshot] of await readScopedSnapshots(engine, sourceId, slugs, true)) {
+    out.set(slug, { type: snapshot.page.type, title: snapshot.page.title });
   }
   return out;
 }
@@ -435,18 +464,8 @@ async function readLivePageSlugsBatch(
   sourceId: string,
   slugs: string[],
 ): Promise<Set<string>> {
-  const out = new Set<string>();
-  if (slugs.length === 0) return out;
-  const refs = slugs.map(slug => ({ slug, sourceId }));
-  const snapshots = typeof engine.readPageSnapshotsBatch === 'function'
-    ? (await engine.readPageSnapshotsBatch(refs, { absentIsNull: true })).snapshots
-    : new Map();
-  for (const slug of slugs) {
-    const snapshot = snapshots.get(`${sourceId}\u0000${slug}`)
-      ?? await engine.readPageSnapshot(slug, { sourceId });
-    if (snapshot) out.add(slug);
-  }
-  return out;
+  if (slugs.length === 0) return new Set<string>();
+  return new Set((await readScopedSnapshots(engine, sourceId, slugs, false)).keys());
 }
 
 interface TimelinePageIdentity { id: number; source_id: string; slug: string; type?: string | null; title?: string | null }
