@@ -531,7 +531,19 @@ describe('L16 batch D1 guard on PostgresEngine (fake postgres.js wire trace)', (
       if (stmt.text.includes('WITH wanted AS')) {
         const slugs = (stmt.params[0] as string[]) ?? [];
         const sourceIds = (stmt.params[1] as string[]) ?? [];
-        return slugs.flatMap((slug, index) => {
+        // Absent refs are null-id rows. Present refs carry the page fields. One union return type so the two shapes type-check together.
+        type BatchPageLookupRow =
+          | { batch_n: number; batch_slug: string; batch_source_id: string; id: null }
+          | {
+            batch_n: number; batch_slug: string; batch_source_id: string; id: number;
+            source_id: string; slug: string; type: string; title: string;
+            compiled_truth: string; timeline: string; frontmatter: Record<string, unknown>;
+            created_at: string; updated_at: string; source_incarnation: string; source_config: Record<string, unknown>;
+            snapshot_tags: unknown[]; snapshot_withdrawals: unknown[];
+            snapshot_global_purges: { count: number; latest: null };
+            snapshot_source_withdrawals: null; body_storage: string; deleted_at: null;
+          };
+        return slugs.flatMap((slug, index): BatchPageLookupRow[] => {
           const sourceId = sourceIds[index];
           const requested = requestedPages.find(row => sourceId === 'default' && row.slug === slug);
           const livePrivate = sourceId === 'lg-private' && privateLive.has(slug);
