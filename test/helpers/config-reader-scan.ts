@@ -1,7 +1,7 @@
 /**
  * Source scan behind test/config-reader-keys-registered.test.ts (#6780).
  *
- * Finds every `getConfig(<arg>)` call under a root and resolves its argument
+ * Finds every config-reader property call under a root and resolves its argument
  * syntactically: a string literal, a template literal (to its static prefix),
  * a const in scope (same file, named import, or a destructured dynamic
  * import), a const object's property, both arms of `?:`/`??`/`||`, or a
@@ -17,7 +17,7 @@ export type ConfigReadTarget =
   | { kind: 'template'; prefix: string }
   | { kind: 'unresolved'; via: 'parameter' | 'other' };
 
-export interface ConfigRead { file: string; line: number; expr: string; method: 'getConfig' | 'getConfigValues'; target: ConfigReadTarget }
+export interface ConfigRead { file: string; line: number; expr: string; method: 'getConfig' | 'getConfigValue' | 'getConfigValues'; target: ConfigReadTarget }
 
 export interface ConfigStateEntry { key: string; prefix?: true }
 
@@ -151,6 +151,16 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
 
   const fileOf = (n: ts.Node): string => n.getSourceFile().fileName;
 
+  const importedReader = (id: ts.Identifier): boolean => {
+    const readers = new Set(['getConfig', 'getConfigValue', 'getConfigValues']);
+    for (const stmt of source(fileOf(id)).statements) {
+      if (!ts.isImportDeclaration(stmt) || !stmt.importClause?.namedBindings || !ts.isNamedImports(stmt.importClause.namedBindings)) continue;
+      if (stmt.importClause.namedBindings.elements.some((el) => el.name.text === id.text
+        && readers.has((el.propertyName ?? el.name).text))) return true;
+    }
+    return false;
+  };
+
   const OTHER: ConfigReadTarget = { kind: 'unresolved', via: 'other' };
 
   /** A parameter typed as a union of string literals resolves to those literals. */
@@ -281,8 +291,12 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
     const visit = (n: ts.Node) => {
       if (ts.isCallExpression(n) && n.arguments.length > 0) {
         const callee = n.expression;
-        const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '';
-        if (name === 'getConfig' || name === 'getConfigValues') {
+        if (!ts.isPropertyAccessExpression(callee) && !(ts.isIdentifier(callee) && importedReader(callee))) {
+          ts.forEachChild(n, visit);
+          return;
+        }
+        const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : callee.text;
+        if (name === 'getConfig' || name === 'getConfigValue' || name === 'getConfigValues') {
           const arg = n.arguments[0];
           const target = name === 'getConfigValues' ? elementsOf(arg, 0) : resolveExpr(arg, 0);
           // The keyed reader has many intentionally dynamic callers. This guard

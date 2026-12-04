@@ -79,6 +79,10 @@ describe('#6780 guard: every getConfig() key under src/ is registered or recorde
     expect(staleConfigState(reads, [{ key: 'config.reader.synthetic_unread' }])).toEqual(['config.reader.synthetic_unread']);
   });
 
+  test('a same-named local function is not a config read', () => {
+    expect(scanConfigReads(ROOT, 'test/fixtures/config-reader-name-only')).toEqual([]);
+  });
+
   test('resolved keys are registered or internal state', () => {
     const bad: string[] = [];
     for (const r of literal) {
