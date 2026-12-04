@@ -120,7 +120,7 @@ import type {
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, rowToChunk, rowToSearchResult, isUndefinedTableError, warnOncePerProcess } from './utils.ts';
-import { enforcePrivatePageWrite, enforcePrivatePageWriteBatch, enforcePrivateFactWrite } from './private-source-routing.ts';
+import { enforcePrivatePageWrite, enforcePrivatePageWriteBatch, enforcePrivateFactWrite, enforcePrivateTimelinePageOwner } from './private-source-routing.ts';
 import { executeRawJsonb, type SqlValue } from './sql-query.ts';
 import { sanitizeForJsonb, sanitizeText, buildLinkRows, buildTimelineRows } from './batch-rows.ts';
 import { PAGE_SORT_SQL } from './types.ts';
@@ -2597,7 +2597,13 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   removeTimelineRows(pageId: number, rows: readonly timelineImpl.TimelineRowRemoval[]) { return timelineImpl.removeTimelineRows(this.engineSql, pageId, rows); }
-  updateTimelineDetails(pageId: number, rows: readonly timelineImpl.TimelineDetailRefresh[]) { return timelineImpl.updateTimelineDetails(this.engineSql, pageId, rows); }
+  async updateTimelineDetails(pageId: number, rows: readonly timelineImpl.TimelineDetailRefresh[]): Promise<void> {
+    const write = async (tx: BrainEngine): Promise<void> => {
+      await enforcePrivateTimelinePageOwner(tx, pageId);
+      await timelineImpl.updateTimelineDetails((tx as PGLiteEngine).engineSql, pageId, rows);
+    };
+    return this._pageTransaction ? write(this) : this.transaction(write);
+  }
 
   async mergeOntologyFact(obs: OntologyObservationInput): Promise<OntologyMergeResult> {
     const sourceId = obs.sourceId ?? 'default';

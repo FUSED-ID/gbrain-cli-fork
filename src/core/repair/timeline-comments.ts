@@ -24,6 +24,7 @@ import { materializedMarkerHash } from '../timeline-marker.ts';
 import { stripHtmlComments } from '../timeline-citations.ts';
 import { SEGMENTED_SAMPLE } from './timeline.ts';
 import { repairRequestId, type RepairHandler, type RepairItem, type RepairScope, type RepairCursor } from './core.ts';
+import { enforcePrivatePageWrite } from '../private-source-routing.ts';
 
 interface MarkupRow { id: number; page_id: number; source_id: string; slug: string; date: string; source: string; summary: string; detail: string; body_storage: string }
 
@@ -56,6 +57,7 @@ async function markupRows(engine: BrainEngine, where: string, params: unknown[])
 async function cleanRows(engine: BrainEngine, page: { id: number; slug: string; source_id: string }): Promise<number> {
   const run = async (tx: BrainEngine) => {
     await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
+    await enforcePrivatePageWrite(tx, { requestedSourceId: page.source_id, slug: page.slug });
     let fixed = 0;
     for (const row of await markupRows(tx, 't.page_id=$1', [page.id])) {
       const next = { source: clean(row.source), summary: clean(row.summary), detail: clean(row.detail ?? '') };

@@ -121,7 +121,7 @@ import { drainBackgroundWorkBeforeDisconnect } from './background-work.ts';
 import { abortGuarded, requestSignal, throwIfRequestAborted } from './request-signal.ts';
 import { refuseAborted, refuseRawWrites, refuseWrites } from './engine-sql/abort-aware.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, rowToChunk, rowToSearchResult, parseEmbedding, tryParseEmbedding, isUndefinedTableError, warnOncePerProcess } from './utils.ts';
-import { enforcePrivatePageWrite, enforcePrivatePageWriteBatch, enforcePrivateFactWrite } from './private-source-routing.ts';
+import { enforcePrivatePageWrite, enforcePrivatePageWriteBatch, enforcePrivateFactWrite, enforcePrivateTimelinePageOwner } from './private-source-routing.ts';
 import { resolveBoostMap, resolveHardExcludes } from './search/source-boost.ts';
 import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, keywordPhraseFactorSql } from './search/sql-ranking.ts';
 import { commonOrTokens, narrowedOrFallbackText, readOrTokenShares } from './search/keyword-or-narrow.ts';
@@ -2476,7 +2476,13 @@ export class PostgresEngine implements BrainEngine {
   }
 
   removeTimelineRows(pageId: number, rows: readonly timelineImpl.TimelineRowRemoval[]) { return timelineImpl.removeTimelineRows(this.autocommitSql, pageId, rows); }
-  updateTimelineDetails(pageId: number, rows: readonly timelineImpl.TimelineDetailRefresh[]) { return timelineImpl.updateTimelineDetails(this.autocommitSql, pageId, rows); }
+  async updateTimelineDetails(pageId: number, rows: readonly timelineImpl.TimelineDetailRefresh[]): Promise<void> {
+    const write = async (tx: BrainEngine): Promise<void> => {
+      await enforcePrivateTimelinePageOwner(tx, pageId);
+      await timelineImpl.updateTimelineDetails((tx as PostgresEngine).engineSql, pageId, rows);
+    };
+    return this._pageTransaction ? write(this) : this.transaction(write);
+  }
 
   async mergeOntologyFact(obs: OntologyObservationInput): Promise<OntologyMergeResult> {
     const sql = this.sql;

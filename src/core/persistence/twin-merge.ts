@@ -30,7 +30,7 @@ import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 import { ORIGIN_TWIN_REASON } from './origin-twins.ts';
-import { enforcePrivatePageWrite } from '../private-source-routing.ts';
+import { enforcePrivatePageWrite, enforcePrivateTimelineEventOwners, enforcePrivateTimelinePageOwner } from '../private-source-routing.ts';
 
 /** Link provenances re-derived from page bodies and frontmatter: a survivor with the same body re-derives each one. */
 export const DERIVED_LINK_SOURCES = ['markdown', 'frontmatter', 'mentions', 'wikilink-resolved'];
@@ -94,6 +94,8 @@ async function relationshipKeys(exec: Exec, table: 'links' | 'link_transitions',
 export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; incarnation: string; survivor: TwinMergePage; twin: TwinMergePage }): Promise<TwinMergeResult> {
   const { sourceId, survivor, twin } = input;
   await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: survivor.slug });
+  await enforcePrivateTimelinePageOwner(tx, twin.page_id);
+  await enforcePrivateTimelineEventOwners(tx, twin.page_id);
   const params = [twin.page_id, survivor.page_id];
   const conflicts = await twinMergeConflicts(tx, survivor.page_id, twin.page_id);
   if (conflicts.length) {

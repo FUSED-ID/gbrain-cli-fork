@@ -4,7 +4,7 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
-import { enforcePrivatePageWrite } from '../private-source-routing.ts';
+import { enforcePrivateTimelineEventOwners, enforcePrivateTimelinePageOwner } from '../private-source-routing.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -150,9 +150,9 @@ export async function movePageIdReferences(
   toPageId: number,
 ): Promise<void> {
   if (fromPageId === toPageId) return;
-  const [target] = await tx.executeRaw<{ source_id: string; slug: string; type: string; title: string }>(
-    'SELECT source_id, slug, type, title FROM pages WHERE id=$1', [toPageId]);
-  if (target) await enforcePrivatePageWrite(tx, { requestedSourceId: target.source_id, slug: target.slug, entityType: target.type, entityName: target.title });
+  await enforcePrivateTimelinePageOwner(tx, fromPageId);
+  await enforcePrivateTimelinePageOwner(tx, toPageId);
+  await enforcePrivateTimelineEventOwners(tx, fromPageId);
   const statements: Array<[string, unknown[]]> = [
     [`DELETE FROM links s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id
         AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`, [fromPageId, toPageId]],
