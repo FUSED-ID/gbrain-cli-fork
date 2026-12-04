@@ -151,8 +151,44 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
 
   const fileOf = (n: ts.Node): string => n.getSourceFile().fileName;
 
+  const configReceiverRoots = new Set(['brain', 'ctx', 'db', 'eng', 'engine', 'env', 'reader', 'target', 'tx', 'configImpl', 'r']);
+
+  const receiverRoot = (raw: ts.Expression): ts.Identifier | ts.ThisExpression | null => {
+    let e = strip(raw);
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = e.expression;
+    return ts.isIdentifier(e) || ts.isThis(e) ? e : null;
+  };
+
+  /** The source uses these names for BrainEngine or its deliberate reader proxies. */
+  const isConfigReaderReceiver = (raw: ts.Expression): boolean => {
+    const root = receiverRoot(raw);
+    if (!root || ts.isThis(root)) return true;
+    if (!configReceiverRoots.has(root.text)) return false;
+    const binding = lookup(root, fileOf(root), 0);
+    if (!binding) return true;
+    if (ts.isParameter(binding as ts.Node)) return true;
+    if (ts.isFunctionLike(binding as ts.Node)) return false;
+    const expr = strip(binding as ts.Expression);
+    return !ts.isObjectLiteralExpression(expr);
+  };
+
+  const hasLexicalShadow = (id: ts.Identifier): boolean => {
+    for (let node: ts.Node | undefined = id.parent; node; node = node.parent) {
+      if (ts.isFunctionLike(node) && node.parameters.some((p) => bindsName(p.name, id.text))) return true;
+      if (ts.isBlock(node) || ts.isSourceFile(node) || ts.isModuleBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+        for (const stmt of node.statements) {
+          if (ts.isImportDeclaration(stmt)) continue;
+          if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === id.text) return true;
+          if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((d) => bindsName(d.name, id.text))) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const importedReader = (id: ts.Identifier): boolean => {
     const readers = new Set(['getConfig', 'getConfigValue', 'getConfigValues']);
+    if (hasLexicalShadow(id)) return false;
     for (const stmt of source(fileOf(id)).statements) {
       if (!ts.isImportDeclaration(stmt) || !stmt.importClause?.namedBindings || !ts.isNamedImports(stmt.importClause.namedBindings)) continue;
       if (stmt.importClause.namedBindings.elements.some((el) => el.name.text === id.text
@@ -292,6 +328,10 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
       if (ts.isCallExpression(n) && n.arguments.length > 0) {
         const callee = n.expression;
         if (!ts.isPropertyAccessExpression(callee) && !(ts.isIdentifier(callee) && importedReader(callee))) {
+          ts.forEachChild(n, visit);
+          return;
+        }
+        if (ts.isPropertyAccessExpression(callee) && !isConfigReaderReceiver(callee.expression)) {
           ts.forEachChild(n, visit);
           return;
         }
