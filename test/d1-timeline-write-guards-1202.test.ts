@@ -67,7 +67,7 @@ for (const backend of testBackends()) {
 
     afterAll(async () => {
       if (close) await close();
-      else await (engine as PGLiteEngine).disconnect();
+      else if (engine) await (engine as PGLiteEngine).disconnect();
       rmSync(privateDir, { recursive: true, force: true });
     });
 
@@ -110,6 +110,20 @@ for (const backend of testBackends()) {
       sourceId: 'default',
     })).rejects.toThrow(/private-write routing is ARMED/);
     expect(await timelineCount(PRIVATE_SLUG)).toBe(0);
+  });
+
+  test('event projection refuses a private-routed event page into a public depth page', async () => {
+    const privateEvent = 'people/d1-timeline-event-private';
+    await engine.putPage(privateEvent, PRIVATE_PAGE, { sourceId: 'default', migrationWrite: true });
+    await engine.putPage(PUBLIC_SLUG, PUBLIC_PAGE, { sourceId: 'default' });
+    await expect(engine.upsertEventProjection({
+      depthSlug: PUBLIC_SLUG,
+      eventSlug: privateEvent,
+      date: '2026-01-05',
+      summary: 'private event projection',
+      sourceId: 'default',
+    })).rejects.toThrow(/private-write routing is ARMED.*people\/d1-timeline-event-private/);
+    expect(await timelineCount(PUBLIC_SLUG)).toBe(0);
   });
     });
   });

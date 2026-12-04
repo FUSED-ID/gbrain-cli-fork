@@ -73,7 +73,7 @@ for (const backend of testBackends()) {
 
     afterAll(async () => {
       if (close) await close();
-      else await (engine as PGLiteEngine).disconnect();
+      else if (engine) await (engine as PGLiteEngine).disconnect();
       rmSync(privateDir, { recursive: true, force: true });
     });
 

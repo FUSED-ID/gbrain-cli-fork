@@ -2470,6 +2470,7 @@ export class PostgresEngine implements BrainEngine {
     const sourceId = opts.sourceId ?? 'default';
     const write = async (tx: BrainEngine): Promise<{ projected: boolean }> => {
       await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: opts.depthSlug });
+      await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: opts.eventSlug });
       return timelineImpl.upsertEventProjection((tx as PostgresEngine).engineSql, opts);
     };
     return this._pageTransaction ? write(this) : this.transaction(write);
