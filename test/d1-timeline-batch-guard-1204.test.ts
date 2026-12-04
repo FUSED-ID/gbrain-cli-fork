@@ -399,6 +399,14 @@ describe('L16 batch D1 guard parity and all-or-nothing writes on PGLite', () => 
       ])).rejects.toThrow(/private-write routing is ARMED.*excluded_people_policy/);
       expect(await totalTimelineRows()).toBe(0);
 
+      // An empty source_id means the default source, as addTimelineEntriesBatch reads it: the pre-flight must
+      // refuse it before the allowed tier commits on its own.
+      await expect(addProjectedTimelineBatch(engine, [
+        { slug: PLAIN_ALPHA_SLUG, source_id: 'default', date: '2026-02-07', source: 'l16-test', summary: 'empty source allowed', detail: '' },
+        { slug: EXCLUDED_SLUG, source_id: '', date: '2026-02-07', source: 'l16-test', summary: 'empty source refused', detail: '' },
+      ])).rejects.toThrow(/private-write routing is ARMED.*excluded_people_policy/);
+      expect(await totalTimelineRows()).toBe(0);
+
       await expect(addProjectedPageTimeline(engine, 'default', [
         { slug: PLAIN_ALPHA_SLUG, date: '2026-02-03', source: 'l16-test', summary: 'projected alpha', detail: '' },
         { slug: UNRESOLVED_SLUG, date: '2026-02-03', source: 'l16-test', summary: 'projected unresolved', detail: '' },

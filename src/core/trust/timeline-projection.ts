@@ -36,8 +36,8 @@ export async function addProjectedTimelineBatch(engine: BrainEngine, rows: Timel
   opts?: BatchOpts & { requirePages?: boolean }): Promise<number> {
   if (!rows.length) return 0;
   const { requirePages, ...batchOpts } = opts ?? {};
-  const key = (row: TimelineBatchInput) => `${row.source_id ?? 'default'}:${row.slug}`;
-  const refs = [...new Map(rows.map(row => [key(row), { source_id: row.source_id ?? 'default', slug: row.slug }])).values()];
+  const key = (row: TimelineBatchInput) => `${row.source_id || 'default'}:${row.slug}`;
+  const refs = [...new Map(rows.map(row => [key(row), { source_id: row.source_id || 'default', slug: row.slug }])).values()];
   await enforcePrivatePageWriteBatch(engine, refs.map(ref => ({ requestedSourceId: ref.source_id, slug: ref.slug })));
   const inputs = await pageInputs(engine, refs);
   const groups = new Map<TrustTier, { rows: TimelineBatchInput[]; inputs: Map<string, TaintInput> }>();
@@ -57,7 +57,7 @@ export async function addProjectedTimelineBatch(engine: BrainEngine, rows: Timel
     if (!kept.length) continue;
     inserted += await maintenanceTransaction(engine, async tx => {
       if (requirePages) {
-        const pages = [...new Map(kept.map(({ row }) => [key(row), { source_id: row.source_id ?? 'default', slug: row.slug }])).values()];
+        const pages = [...new Map(kept.map(({ row }) => [key(row), { source_id: row.source_id || 'default', slug: row.slug }])).values()];
         const live = new Set((await tx.executeRaw<{ source_id: string; slug: string }>(`SELECT p.source_id,p.slug FROM pages p
           JOIN jsonb_to_recordset($1::text::jsonb) AS r(source_id text,slug text) ON p.source_id=r.source_id AND p.slug=r.slug
           WHERE p.deleted_at IS NULL FOR SHARE OF p`, [JSON.stringify(pages)])).map(page => `${page.source_id}:${page.slug}`));
@@ -75,7 +75,7 @@ export async function addProjectedTimelineBatch(engine: BrainEngine, rows: Timel
 /** addTimelineEntry for one row of `slug`'s own timeline, stamped with the page's tier. */
 export async function addProjectedTimelineEntry(engine: BrainEngine, slug: string,
   entry: TimelineInput, opts?: { sourceId?: string }): Promise<boolean> {
-  const input = (await pageInputs(engine, [{ source_id: opts?.sourceId ?? 'default', slug }])).get(`${opts?.sourceId ?? 'default'}:${slug}`);
+  const input = (await pageInputs(engine, [{ source_id: opts?.sourceId || 'default', slug }])).get(`${opts?.sourceId || 'default'}:${slug}`);
   const trust = derivedWriteTrust({ channel: CHANNEL, inputs: input ? [input] : [], projection: true });
   const assessment = assessTimelineForGate(entry, derivedGateInput(trust), await derivedGateConfig(engine));
   if (!timelineRowAllowed(assessment)) return false;
