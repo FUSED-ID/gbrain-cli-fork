@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { chronicleEventAdapter } from '../src/core/generations/adapters/chronicle-events.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
 import { movePageIdReferences } from '../src/core/page-state/rename-alias.ts';
 import { mergeTwinInto } from '../src/core/persistence/twin-merge.ts';
-import { reprojectTimelineRow } from '../src/core/persistence/canonical-projections.ts';
+import { prepareCanonicalProjections, reprojectTimelineRow } from '../src/core/persistence/canonical-projections.ts';
 import { isPrivatePageWriteRefusal } from '../src/core/private-source-routing.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -186,6 +187,23 @@ for (const backend of testBackends()) {
       await privateRefusal(engine.updateTimelineDetails(privateId, [{ id: row!.id, detail: 'detail', next: 'changed' }]));
       expect(await engine.executeRaw<{ detail: string }>('SELECT detail FROM timeline_entries WHERE id=$1', [row!.id]))
         .toEqual([{ detail: 'detail' }]);
+    });
+
+    test('L14 prepared projection refuses insertion and detail refresh before writing', async () => {
+      const privateId = await seed(PRIVATE_SLUG, PAGE);
+      const insertPage = parseMarkdown(`---\ntype: person\ntitle: ${TITLE}\n---\n\n## Timeline\n\n- **2026-01-01** | d1-1203 ${SEPARATOR} prepared insert`, PRIVATE_SLUG);
+      const insertPrior = await engine.readPageSnapshot(PRIVATE_SLUG, { sourceId: 'default', includeDeleted: true });
+      const insertProject = await prepareCanonicalProjections(engine, insertPage, PRIVATE_SLUG, 'default', insertPrior, 'editing');
+      await privateRefusal(engine.transaction(tx => insertProject(tx, privateId)));
+      expect(await timelineFor(PRIVATE_SLUG)).toEqual([]);
+
+      await addTimeline(privateId, 'prepared refresh');
+      const refreshPage = parseMarkdown(`---\ntype: person\ntitle: ${TITLE}\n---\n\n## Timeline\n\n- **2026-01-01** | d1-1203 ${SEPARATOR} prepared refresh\n  revised detail`, PRIVATE_SLUG);
+      const refreshPrior = await engine.readPageSnapshot(PRIVATE_SLUG, { sourceId: 'default', includeDeleted: true });
+      const refreshProject = await prepareCanonicalProjections(engine, refreshPage, PRIVATE_SLUG, 'default', refreshPrior, 'editing');
+      await privateRefusal(engine.transaction(tx => refreshProject(tx, privateId)));
+      expect(await engine.executeRaw<{ detail: string }>(
+        `SELECT detail FROM timeline_entries WHERE page_id=$1 AND summary='prepared refresh'`, [privateId])).toEqual([{ detail: 'detail' }]);
     });
 
     test('L14 canonical projection refuses private target without a row and allows public target', async () => {
