@@ -468,13 +468,34 @@ async function readLivePageSlugsBatch(
   return new Set((await readScopedSnapshots(engine, sourceId, slugs, false)).keys());
 }
 
-interface TimelinePageIdentity { id: number; source_id: string; slug: string; type?: string | null; title?: string | null }
+interface TimelinePageIdentity { id: number | null; source_id: string | null; slug: string | null; type?: string | null; title?: string | null }
 
-/** Guard a timeline owner identified by its page id before an owner-keyed write. */
-export async function enforcePrivateTimelinePageOwner(engine: BrainEngine, pageId: number): Promise<void> {
-  const [page] = await engine.executeRaw<TimelinePageIdentity>(
-    'SELECT id, source_id, slug, type, title FROM pages WHERE id=$1', [pageId]);
-  if (!page) return;
+/**
+ * Owner identities for an owner-keyed timeline write, read across every source. Ambient `app.scopes` must not decide
+ * what the guard sees: under Postgres RLS a raw read of `pages` can hide the owner while the `timeline_entries`
+ * UPDATE that follows still runs. `keywordBoundedRead` is the engine's unscoped read transaction (Postgres binds
+ * `app.scopes = '*'` in a savepoint when scope binding is on, as `getPage` binds its source); an engine without it
+ * reads on itself.
+ */
+function readOwnerIdentities(engine: BrainEngine, sql: string, params: unknown[]): Promise<Array<TimelinePageIdentity & { owner_id: number }>> {
+  const read = (db: Pick<BrainEngine, 'executeRaw'>) => db.executeRaw<TimelinePageIdentity & { owner_id: number }>(sql, params);
+  return typeof engine.keywordBoundedRead === 'function' ? engine.keywordBoundedRead(read) : read(engine);
+}
+
+/**
+ * Fail closed when a timeline row's owner cannot be resolved even by the unscoped read: a row exists, so the page
+ * exists, and a guard that cannot see it cannot clear the write.
+ */
+async function refuseUnresolvedTimelineOwner(engine: BrainEngine, pageId: number): Promise<void> {
+  if (!(await shouldAssertPrivateRouting(engine, DEFAULT_SOURCE_ID))) return;
+  throw new Error(`private-write routing is ARMED: routed page write for 'page id ${pageId}' cannot be checked: its timeline owner page is not visible (unresolved_timeline_owner).`);
+}
+
+async function enforceTimelineOwner(engine: BrainEngine, page: TimelinePageIdentity & { owner_id: number }): Promise<void> {
+  if (page.id == null || page.source_id == null || page.slug == null) {
+    await refuseUnresolvedTimelineOwner(engine, Number(page.owner_id));
+    return;
+  }
   await enforcePrivatePageWrite(engine, {
     requestedSourceId: page.source_id,
     slug: page.slug,
@@ -483,20 +504,25 @@ export async function enforcePrivateTimelinePageOwner(engine: BrainEngine, pageI
   });
 }
 
+/** Guard a timeline owner identified by its page id before an owner-keyed write. */
+export async function enforcePrivateTimelinePageOwner(engine: BrainEngine, pageId: number): Promise<void> {
+  const [page] = await readOwnerIdentities(engine,
+    `SELECT w.want AS owner_id, p.id, p.source_id, p.slug, p.type, p.title,
+            EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id=w.want) AS has_rows
+       FROM (SELECT $1::int AS want) w LEFT JOIN pages p ON p.id=w.want`, [pageId]);
+  if (!page) return;
+  // No page and no rows: nothing owner-keyed can change. No page but rows: the owner is hidden; refuse.
+  if (page.id == null && !(page as { has_rows?: unknown }).has_rows) return;
+  await enforceTimelineOwner(engine, page);
+}
+
 /** Guard every distinct page that owns rows whose event reference is moved. */
 export async function enforcePrivateTimelineEventOwners(engine: BrainEngine, eventPageId: number): Promise<void> {
-  const pages = await engine.executeRaw<TimelinePageIdentity>(
-    `SELECT DISTINCT p.id, p.source_id, p.slug, p.type, p.title
-       FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+  const pages = await readOwnerIdentities(engine,
+    `SELECT DISTINCT t.page_id AS owner_id, p.id, p.source_id, p.slug, p.type, p.title
+       FROM timeline_entries t LEFT JOIN pages p ON p.id=t.page_id
       WHERE t.event_page_id=$1`, [eventPageId]);
-  for (const page of pages) {
-    await enforcePrivatePageWrite(engine, {
-      requestedSourceId: page.source_id,
-      slug: page.slug,
-      entityType: page.type ?? undefined,
-      entityName: page.title ?? undefined,
-    });
-  }
+  for (const page of pages) await enforceTimelineOwner(engine, page);
 }
 
 export async function enforcePrivatePageWrite(
