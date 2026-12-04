@@ -121,16 +121,25 @@ function collisionAllowlistPath(): string {
     || gbrainPath('privacy-allowlist.tsv');
 }
 
-export function isAllowlistedCollision(requestedSourceId: string, slug: string): boolean {
-  if (requestedSourceId !== DEFAULT_SOURCE_ID) return false;
+function readCollisionAllowlistSlugs(): Set<string> {
+  const out = new Set<string>();
   try {
-    if (!existsSync(collisionAllowlistPath())) return false;
-    return readFileSync(collisionAllowlistPath(), 'utf8').split(/\r?\n/).some(line => {
+    const allowlistPath = collisionAllowlistPath();
+    if (!existsSync(allowlistPath)) return out;
+    for (const line of readFileSync(allowlistPath, 'utf8').split(/\r?\n/)) {
       const trimmed = line.trim();
-      return trimmed.startsWith('collision|') && trimmed.slice('collision|'.length).trim() !== ''
-        && trimmed.slice('collision|'.length).trim() === slug;
-    });
-  } catch { return false; }
+      if (trimmed.startsWith('collision|')) {
+        const slug = trimmed.slice('collision|'.length).trim();
+        if (slug !== '') out.add(slug);
+      }
+    }
+  } catch { /* ignore */ }
+  return out;
+}
+
+export function isAllowlistedCollision(requestedSourceId: string, slug: string): boolean {
+  if (requestedSourceId !== DEFAULT_SOURCE_ID || slug === '') return false;
+  return readCollisionAllowlistSlugs().has(slug);
 }
 
 /**
@@ -282,19 +291,30 @@ function isWorldFederated(source: { config: unknown }): boolean {
   return config.federated === true && config.facts_visibility === 'world';
 }
 
+function shouldAssertPrivateRoutingInSources(sources: PrivateSourceRow[], sourceId: string): boolean {
+  if (sourceId !== DEFAULT_SOURCE_ID) return false;
+  const source = sources.find(s => s.id === sourceId);
+  return !!source && isWorldFederated(source);
+}
+
 export async function shouldAssertPrivateRouting(engine: BrainEngine, sourceId: string): Promise<boolean> {
   // The D1 seam protects the public/default publication boundary. Federated
   // secondary sources may have their own visibility floor without carrying
   // the brain's private policy documents, so they are not implicitly routed
   // through lg-private.
   if (sourceId !== DEFAULT_SOURCE_ID) return false;
-  const source = (await listSources(engine)).find(s => s.id === sourceId);
-  return !!source && isWorldFederated(source);
+  return shouldAssertPrivateRoutingInSources(await listSources(engine), sourceId);
 }
 
-export async function assertPrivateRoutingArmed(engine: BrainEngine): Promise<{ privateSourceId: string; localPath: string; excludedEntryCount: number }> {
-  const sources = await orderedSources(engine);
-  let source: { id: string; config: unknown; local_path: string | null } | null = null;
+interface ArmedPrivatePolicy {
+  source: PrivateSourceRow;
+  policy: PolicyDocuments;
+  excluded: PolicyEntry[];
+  unresolved: PolicyEntry[];
+}
+
+function resolveArmedPrivatePolicy(sources: PrivateSourceRow[]): ArmedPrivatePolicy {
+  let source: PrivateSourceRow | null = null;
   let policy: PolicyDocuments | null = null;
   for (const candidate of sources) {
     const candidatePolicy = policyFromSource(candidate, { onMismatch: 'throw' });
@@ -311,6 +331,16 @@ export async function assertPrivateRoutingArmed(engine: BrainEngine): Promise<{ 
     }
     throw new Error(`private-write routing is NOT ARMED: ${PRIVATE_SOURCE_ID} must carry ${EXCLUDED_FILE} with a non-empty Family deny-list and ${FILING_FILE}. Refusing to import.`);
   }
+  return {
+    source,
+    policy,
+    excluded,
+    unresolved: parseUnresolvedIdentity(policy.excludedPeople),
+  };
+}
+
+export async function assertPrivateRoutingArmed(engine: BrainEngine): Promise<{ privateSourceId: string; localPath: string; excludedEntryCount: number }> {
+  const { source, excluded } = resolveArmedPrivatePolicy(await orderedSources(engine));
   return {
     privateSourceId: source.id,
     localPath: source.local_path ?? `database:${source.id}`,
@@ -363,9 +393,79 @@ export async function isPersonishPageWrite(
     || matchesEntries(parseUnresolvedIdentity(policy.excludedPeople), input);
 }
 
+export interface PrivatePageWriteTarget {
+  requestedSourceId: string;
+  slug: string;
+  entityType?: string;
+  entityName?: string;
+  content?: string;
+}
+
+function isPersonishTarget(target: PrivatePageWriteTarget, entityType: string | undefined): boolean {
+  return entityType === 'person' || target.slug.endsWith('/_author')
+    || /^(people|person|contacts|harvest)\//.test(target.slug)
+    || /^type:\s*person\s*$/mi.test(target.content ?? '');
+}
+
+function privatePageWriteRefusalError(slug: string, sourceId: string, reason: PrivateWriteRoute['reason']): Error {
+  return new Error(`private-write routing is ARMED: routed page write for '${slug}' must land in private source '${sourceId}' (${reason}).`);
+}
+
+async function readRequestedPageMetaBatch(
+  engine: BrainEngine,
+  sourceId: string,
+  slugs: string[],
+): Promise<Map<string, { type?: string; title?: string }>> {
+  const out = new Map<string, { type?: string; title?: string }>();
+  if (slugs.length === 0) return out;
+  if (typeof engine.executeRaw === 'function') {
+    const rows = await engine.executeRaw<{ slug: unknown; type: unknown; title: unknown }>(
+      'SELECT slug, type, title FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])',
+      [sourceId, slugs],
+    );
+    if (Array.isArray(rows) && rows.every(row => row && typeof row.slug === 'string')) {
+      for (const row of rows) {
+        out.set(row.slug as string, {
+          type: typeof row.type === 'string' ? row.type : undefined,
+          title: typeof row.title === 'string' ? row.title : undefined,
+        });
+      }
+      return out;
+    }
+  }
+  for (const slug of slugs) {
+    const page = await engine.getPage(slug, { sourceId, includeDeleted: true });
+    if (page) out.set(slug, { type: page.type, title: page.title });
+  }
+  return out;
+}
+
+async function readLivePageSlugsBatch(
+  engine: BrainEngine,
+  sourceId: string,
+  slugs: string[],
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (slugs.length === 0) return out;
+  if (typeof engine.executeRaw === 'function') {
+    const rows = await engine.executeRaw<{ slug: unknown }>(
+      'SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
+      [sourceId, slugs],
+    );
+    if (Array.isArray(rows) && rows.every(row => row && typeof row.slug === 'string')) {
+      for (const row of rows) out.add(row.slug as string);
+      return out;
+    }
+  }
+  for (const slug of slugs) {
+    if (await engine.getPage(slug, { sourceId })) out.add(slug);
+  }
+  return out;
+}
+
 export async function enforcePrivatePageWrite(
   engine: BrainEngine,
-  target: { requestedSourceId: string; slug: string; entityType?: string; entityName?: string; content?: string },
+  target: PrivatePageWriteTarget,
 ): Promise<PrivateWriteRoute> {
   if (!(await shouldAssertPrivateRouting(engine, target.requestedSourceId))) return { sourceId: target.requestedSourceId, routed: false };
   let entityType = target.entityType;
@@ -376,15 +476,122 @@ export async function enforcePrivatePageWrite(
     entityName ??= page?.title;
   }
   await assertPrivateRoutingArmed(engine);
-  const personish = entityType === 'person' || target.slug.endsWith('/_author')
-    || /^(people|person|contacts|harvest)\//.test(target.slug)
-    || /^type:\s*person\s*$/mi.test(target.content ?? '');
+  const personish = isPersonishTarget(target, entityType);
   const route = await resolvePrivateWriteSource(engine, { ...target, entityType, entityName });
   if (!personish && !route.routed) return route;
   if (route.routed && route.sourceId !== target.requestedSourceId) {
-    throw new Error(`private-write routing is ARMED: routed page write for '${target.slug}' must land in private source '${route.sourceId}' (${route.reason}).`);
+    throw privatePageWriteRefusalError(target.slug, route.sourceId, route.reason);
   }
   return route;
+}
+
+export async function enforcePrivatePageWriteBatch(
+  engine: BrainEngine,
+  targets: readonly PrivatePageWriteTarget[],
+): Promise<PrivateWriteRoute[]> {
+  if (targets.length === 0) return [];
+  if (!targets.some(target => target.requestedSourceId === DEFAULT_SOURCE_ID)) {
+    return targets.map(target => ({ sourceId: target.requestedSourceId, routed: false }));
+  }
+  const rawSources = await listSources(engine);
+  if (!shouldAssertPrivateRoutingInSources(rawSources, DEFAULT_SOURCE_ID)) {
+    return targets.map(target => ({ sourceId: target.requestedSourceId, routed: false }));
+  }
+  const configured = await configuredPrivateSource(engine);
+  const { source, excluded, unresolved } = resolveArmedPrivatePolicy(orderSources(rawSources, configured));
+
+  const missingMetaSlugs = new Set<string>();
+  for (const target of targets) {
+    if (target.requestedSourceId === DEFAULT_SOURCE_ID && (target.entityType === undefined || target.entityName === undefined)) {
+      missingMetaSlugs.add(target.slug);
+    }
+  }
+  const requestedMeta = await readRequestedPageMetaBatch(engine, DEFAULT_SOURCE_ID, [...missingMetaSlugs]);
+
+  type PendingDecision =
+    | { kind: 'resolved'; route: PrivateWriteRoute; personish: boolean }
+    | { kind: 'check_private'; requested: string; personish: boolean; keys: Set<string> };
+
+  const decisions: PendingDecision[] = [];
+  const allPrivateCandidates = new Set<string>();
+
+  for (const target of targets) {
+    if (target.requestedSourceId !== DEFAULT_SOURCE_ID) {
+      decisions.push({ kind: 'resolved', route: { sourceId: target.requestedSourceId, routed: false }, personish: false });
+      continue;
+    }
+    const meta = requestedMeta.get(target.slug);
+    const entityType = target.entityType ?? meta?.type;
+    const entityName = target.entityName ?? meta?.title;
+    const personish = isPersonishTarget(target, entityType);
+    const requested = target.requestedSourceId || DEFAULT_SOURCE_ID;
+    if (requested === source.id) {
+      decisions.push({ kind: 'resolved', route: { sourceId: requested, routed: false, privateSourceId: source.id }, personish });
+      continue;
+    }
+    const input: PrivateWriteRouteInput = { ...target, entityType, entityName };
+    if (matchesEntries(excluded, input)) {
+      decisions.push({
+        kind: 'resolved',
+        route: { sourceId: source.id, routed: true, reason: 'excluded_people_policy', privateSourceId: source.id },
+        personish,
+      });
+      break;
+    }
+    if (matchesEntries(unresolved, input)) {
+      decisions.push({
+        kind: 'resolved',
+        route: { sourceId: source.id, routed: true, reason: 'unresolved_identity_policy', privateSourceId: source.id },
+        personish,
+      });
+      break;
+    }
+    const keys = candidates(input);
+    for (const key of keys) allPrivateCandidates.add(key);
+    decisions.push({ kind: 'check_private', requested, personish, keys });
+  }
+
+  const livePrivateSlugs = await readLivePageSlugsBatch(engine, source.id, [...allPrivateCandidates]);
+  let allowlistedSlugs: Set<string> | null = null;
+
+  const routes: PrivateWriteRoute[] = [];
+  for (let i = 0; i < decisions.length; i++) {
+    const target = targets[i]!;
+    const decision = decisions[i]!;
+    let route: PrivateWriteRoute;
+    if (decision.kind === 'resolved') {
+      route = decision.route;
+    } else {
+      let hitPrivate = false;
+      for (const key of decision.keys) {
+        if (livePrivateSlugs.has(key)) {
+          hitPrivate = true;
+          break;
+        }
+      }
+      if (hitPrivate) {
+        allowlistedSlugs ??= readCollisionAllowlistSlugs();
+        const allowlisted = decision.requested === DEFAULT_SOURCE_ID && target.slug !== '' && allowlistedSlugs.has(target.slug);
+        route = {
+          sourceId: allowlisted ? decision.requested : source.id,
+          routed: true,
+          reason: 'existing_private_page',
+          privateSourceId: source.id,
+        };
+      } else {
+        route = { sourceId: decision.requested, routed: false, privateSourceId: source.id };
+      }
+    }
+    if (!decision.personish && !route.routed) {
+      routes.push(route);
+      continue;
+    }
+    if (route.routed && route.sourceId !== target.requestedSourceId) {
+      throw privatePageWriteRefusalError(target.slug, route.sourceId, route.reason);
+    }
+    routes.push(route);
+  }
+  return routes;
 }
 
 export function isPrivatePageWriteRefusal(error: unknown): boolean {

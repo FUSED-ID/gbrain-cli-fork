@@ -120,7 +120,7 @@ import type {
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, rowToChunk, rowToSearchResult, isUndefinedTableError, warnOncePerProcess } from './utils.ts';
-import { enforcePrivatePageWrite, enforcePrivateFactWrite } from './private-source-routing.ts';
+import { enforcePrivatePageWrite, enforcePrivatePageWriteBatch, enforcePrivateFactWrite } from './private-source-routing.ts';
 import { executeRawJsonb, type SqlValue } from './sql-query.ts';
 import { sanitizeForJsonb, sanitizeText, buildLinkRows, buildTimelineRows } from './batch-rows.ts';
 import { PAGE_SORT_SQL } from './types.ts';
@@ -2552,13 +2552,15 @@ export class PGLiteEngine implements BrainEngine {
     if (entries.length === 0) return 0;
     const write = async (tx: BrainEngine): Promise<number> => {
       const guarded = new Set<string>();
+      const targets: Array<{ requestedSourceId: string; slug: string }> = [];
       for (const entry of entries) {
-        const sourceId = entry.source_id ?? 'default';
-        const key = `${sourceId}:${entry.slug}`;
+        const sourceId = entry.source_id || 'default';
+        const key = `${sourceId}\0${entry.slug}`;
         if (guarded.has(key)) continue;
         guarded.add(key);
-        await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: entry.slug });
+        targets.push({ requestedSourceId: sourceId, slug: entry.slug });
       }
+      await enforcePrivatePageWriteBatch(tx, targets);
       return timelineImpl.addTimelineEntriesBatch((tx as PGLiteEngine).engineSql, entries);
     };
     return this.batchRetry(opts?.auditSite ?? 'addTimelineEntriesBatch', opts?.signal,
