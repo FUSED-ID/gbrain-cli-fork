@@ -1,5 +1,5 @@
 /** D1 batch and per-row refusal parity under a real scoped Postgres RLS role. */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -9,16 +9,27 @@ import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
 
 const role = `gbrain_d1_rls_${randomUUID().replaceAll('-', '')}`;
 const policy = `${role}_pages`;
-const slug = 'people/d1-rls-private';
-const title = 'D1 RLS Private';
-const deny = `## Family deny-list\n| Slug pattern | Name |\n|---|---|\n| \`people/d1-rls-*\` | ${title} |\n`;
+const slug = 'notes/d1-rls-existing-private';
+const title = 'D1 RLS Existing Private';
+const titleMatchSlug = 'notes/d1-rls-title-match';
+const excludedName = 'D1 RLS Excluded';
+const deny = `## Family deny-list\n| Slug pattern | Name |\n|---|---|\n| \`people/d1-rls-excluded-*\` | ${excludedName} |\n`;
 
-async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T>, scopes = 'default'): Promise<T> {
   return engine.transaction(async tx => {
     await tx.executeRaw(`SET LOCAL ROLE ${role}`);
-    await tx.executeRaw(`SELECT set_config('app.scopes', 'default', true)`);
+    await tx.executeRaw(`SELECT set_config('app.scopes', $1, true)`, [scopes]);
     return fn(tx);
   });
+}
+
+async function refusalOf(fn: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await fn();
+    return null;
+  } catch (err) {
+    return err;
+  }
 }
 
 describe.skipIf(!hasDatabase())('D1 timeline batch guard under Postgres RLS', () => {
@@ -37,8 +48,9 @@ describe.skipIf(!hasDatabase())('D1 timeline batch guard under Postgres RLS', ()
     await engine.executeRaw(
       `INSERT INTO sources(id,name,local_path,config) VALUES('lg-private','LG private',$1,'{}'::jsonb)
        ON CONFLICT(id) DO UPDATE SET local_path=EXCLUDED.local_path, config=EXCLUDED.config`, [privateDir]);
-    await engine.putPage(slug, { type: 'person', title, compiled_truth: 'default copy', timeline: '', frontmatter: {} }, { sourceId: 'default', migrationWrite: true });
-    await engine.putPage(slug, { type: 'person', title, compiled_truth: 'private copy', timeline: '', frontmatter: {} }, { sourceId: 'lg-private' });
+    await engine.putPage(slug, { type: 'note', title, compiled_truth: 'default copy', timeline: '', frontmatter: {} }, { sourceId: 'default', migrationWrite: true });
+    await engine.putPage(slug, { type: 'note', title, compiled_truth: 'private copy', timeline: '', frontmatter: {} }, { sourceId: 'lg-private' });
+    await engine.putPage(titleMatchSlug, { type: 'note', title: excludedName, compiled_truth: 'default copy', timeline: '', frontmatter: {} }, { sourceId: 'default', migrationWrite: true });
 
     const [state] = await engine.executeRaw<{ rowsecurity: boolean }>(
       `SELECT rowsecurity FROM pg_tables WHERE schemaname=current_schema() AND tablename='pages'`);
@@ -71,12 +83,37 @@ describe.skipIf(!hasDatabase())('D1 timeline batch guard under Postgres RLS', ()
     await teardownDB();
   });
 
+  beforeEach(async () => {
+    await engine.executeRaw('DELETE FROM timeline_entries');
+  });
+
   test('batch and per-row guards both refuse an existing private page', async () => {
+    const rawVisible = await asRole(engine, tx =>
+      tx.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'lg-private' AND slug = $1", [slug]), 'default');
+    expect(rawVisible).toEqual([]);
+
     const entry = { slug, source_id: 'default', date: '2026-12-04', source: 'd1-rls', summary: 'guarded', detail: '' };
-    await expect(asRole(engine, tx => tx.addTimelineEntry(slug, entry, { sourceId: 'default' })))
-      .rejects.toSatisfy(isPrivatePageWriteRefusal);
-    await expect(asRole(engine, tx => tx.addTimelineEntriesBatch([entry])))
-      .rejects.toSatisfy(isPrivatePageWriteRefusal);
+    const single = await refusalOf(() => asRole(engine, tx => tx.addTimelineEntry(slug, entry, { sourceId: 'default' }), 'default'));
+    expect(isPrivatePageWriteRefusal(single)).toBe(true);
+    expect(String((single as Error).message)).toContain('(existing_private_page)');
+    const batch = await refusalOf(() => asRole(engine, tx => tx.addTimelineEntriesBatch([entry]), 'default'));
+    expect(isPrivatePageWriteRefusal(batch)).toBe(true);
+    expect(String((batch as Error).message)).toBe(String((single as Error).message));
+    expect(await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM timeline_entries')).toEqual([{ n: 0 }]);
+  });
+
+  test('batch and per-row guards both read default metadata when ambient app.scopes hides default', async () => {
+    const rawVisible = await asRole(engine, tx =>
+      tx.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'default' AND slug = $1", [titleMatchSlug]), '');
+    expect(rawVisible).toEqual([]);
+
+    const entry = { slug: titleMatchSlug, source_id: 'default', date: '2026-12-04', source: 'd1-rls', summary: 'guarded-title', detail: '' };
+    const single = await refusalOf(() => asRole(engine, tx => tx.addTimelineEntry(titleMatchSlug, entry, { sourceId: 'default' }), ''));
+    expect(isPrivatePageWriteRefusal(single)).toBe(true);
+    expect(String((single as Error).message)).toContain('(excluded_people_policy)');
+    const batch = await refusalOf(() => asRole(engine, tx => tx.addTimelineEntriesBatch([entry]), ''));
+    expect(isPrivatePageWriteRefusal(batch)).toBe(true);
+    expect(String((batch as Error).message)).toBe(String((single as Error).message));
     expect(await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM timeline_entries')).toEqual([{ n: 0 }]);
   });
 });
