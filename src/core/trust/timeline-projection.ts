@@ -15,7 +15,7 @@ import { storedTrustTier, type TaintInput, type TrustTier } from './tier.ts';
 import { derivedGateConfig, derivedGateInput, recordTimelineFlag, timelineRowAllowed } from './derived-gate.ts';
 import { assessTimelineForGate } from '../write-gate.ts';
 import { PageMissingError } from '../engine-errors.ts';
-import { isPrivatePageWriteRefusal } from '../private-source-routing.ts';
+import { enforcePrivatePageWriteBatch, isPrivatePageWriteRefusal } from '../private-source-routing.ts';
 
 const CHANNEL = 'derive:timeline';
 
@@ -38,6 +38,7 @@ export async function addProjectedTimelineBatch(engine: BrainEngine, rows: Timel
   const { requirePages, ...batchOpts } = opts ?? {};
   const key = (row: TimelineBatchInput) => `${row.source_id ?? 'default'}:${row.slug}`;
   const refs = [...new Map(rows.map(row => [key(row), { source_id: row.source_id ?? 'default', slug: row.slug }])).values()];
+  await enforcePrivatePageWriteBatch(engine, refs.map(ref => ({ requestedSourceId: ref.source_id, slug: ref.slug })));
   const inputs = await pageInputs(engine, refs);
   const groups = new Map<TrustTier, { rows: TimelineBatchInput[]; inputs: Map<string, TaintInput> }>();
   for (const row of rows) {

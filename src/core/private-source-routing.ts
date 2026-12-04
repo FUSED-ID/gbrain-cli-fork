@@ -418,24 +418,14 @@ async function readRequestedPageMetaBatch(
 ): Promise<Map<string, { type?: string; title?: string }>> {
   const out = new Map<string, { type?: string; title?: string }>();
   if (slugs.length === 0) return out;
-  if (typeof engine.executeRaw === 'function') {
-    const rows = await engine.executeRaw<{ slug: unknown; type: unknown; title: unknown }>(
-      'SELECT slug, type, title FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])',
-      [sourceId, slugs],
-    );
-    if (Array.isArray(rows) && rows.every(row => row && typeof row.slug === 'string')) {
-      for (const row of rows) {
-        out.set(row.slug as string, {
-          type: typeof row.type === 'string' ? row.type : undefined,
-          title: typeof row.title === 'string' ? row.title : undefined,
-        });
-      }
-      return out;
-    }
-  }
+  const refs = slugs.map(slug => ({ slug, sourceId }));
+  const snapshots = typeof engine.readPageSnapshotsBatch === 'function'
+    ? (await engine.readPageSnapshotsBatch(refs, { includeDeleted: true, absentIsNull: true })).snapshots
+    : new Map();
   for (const slug of slugs) {
-    const page = await engine.getPage(slug, { sourceId, includeDeleted: true });
-    if (page) out.set(slug, { type: page.type, title: page.title });
+    const snapshot = snapshots.get(`${sourceId}\u0000${slug}`)
+      ?? await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    if (snapshot) out.set(slug, { type: snapshot.page.type, title: snapshot.page.title });
   }
   return out;
 }
@@ -447,20 +437,47 @@ async function readLivePageSlugsBatch(
 ): Promise<Set<string>> {
   const out = new Set<string>();
   if (slugs.length === 0) return out;
-  if (typeof engine.executeRaw === 'function') {
-    const rows = await engine.executeRaw<{ slug: unknown }>(
-      'SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
-      [sourceId, slugs],
-    );
-    if (Array.isArray(rows) && rows.every(row => row && typeof row.slug === 'string')) {
-      for (const row of rows) out.add(row.slug as string);
-      return out;
-    }
-  }
+  const refs = slugs.map(slug => ({ slug, sourceId }));
+  const snapshots = typeof engine.readPageSnapshotsBatch === 'function'
+    ? (await engine.readPageSnapshotsBatch(refs, { absentIsNull: true })).snapshots
+    : new Map();
   for (const slug of slugs) {
-    if (await engine.getPage(slug, { sourceId })) out.add(slug);
+    const snapshot = snapshots.get(`${sourceId}\u0000${slug}`)
+      ?? await engine.readPageSnapshot(slug, { sourceId });
+    if (snapshot) out.add(slug);
   }
   return out;
+}
+
+interface TimelinePageIdentity { id: number; source_id: string; slug: string; type?: string | null; title?: string | null }
+
+/** Guard a timeline owner identified by its page id before an owner-keyed write. */
+export async function enforcePrivateTimelinePageOwner(engine: BrainEngine, pageId: number): Promise<void> {
+  const [page] = await engine.executeRaw<TimelinePageIdentity>(
+    'SELECT id, source_id, slug, type, title FROM pages WHERE id=$1', [pageId]);
+  if (!page) return;
+  await enforcePrivatePageWrite(engine, {
+    requestedSourceId: page.source_id,
+    slug: page.slug,
+    entityType: page.type ?? undefined,
+    entityName: page.title ?? undefined,
+  });
+}
+
+/** Guard every distinct page that owns rows whose event reference is moved. */
+export async function enforcePrivateTimelineEventOwners(engine: BrainEngine, eventPageId: number): Promise<void> {
+  const pages = await engine.executeRaw<TimelinePageIdentity>(
+    `SELECT DISTINCT p.id, p.source_id, p.slug, p.type, p.title
+       FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+      WHERE t.event_page_id=$1`, [eventPageId]);
+  for (const page of pages) {
+    await enforcePrivatePageWrite(engine, {
+      requestedSourceId: page.source_id,
+      slug: page.slug,
+      entityType: page.type ?? undefined,
+      entityName: page.title ?? undefined,
+    });
+  }
 }
 
 export async function enforcePrivatePageWrite(

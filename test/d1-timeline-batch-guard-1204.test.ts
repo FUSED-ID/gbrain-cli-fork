@@ -12,6 +12,7 @@ import {
   type PrivateWriteRoute,
 } from '../src/core/private-source-routing.ts';
 import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../src/core/trust/timeline-projection.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { makeFakeSql, type RecordedStatement } from './helpers/fake-postgres-sql.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -386,6 +387,18 @@ describe('L16 batch D1 guard parity and all-or-nothing writes on PGLite', () => 
       ])).rejects.toThrow(/private-write routing is ARMED.*existing_private_page/);
       expect(await totalTimelineRows()).toBe(0);
 
+      // A projected call is one admission unit even when trust tiers would otherwise
+      // make the unchanged implementation open separate maintenance transactions.
+      await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', async () => {
+        await tx.executeRaw("UPDATE pages SET trust_tier='user_confirmed' WHERE source_id='default' AND slug=$1", [PLAIN_ALPHA_SLUG]);
+        await tx.executeRaw("UPDATE pages SET trust_tier='external_untrusted' WHERE source_id='default' AND slug=$1", [EXCLUDED_SLUG]);
+      }));
+      await expect(addProjectedTimelineBatch(engine, [
+        { slug: PLAIN_ALPHA_SLUG, source_id: 'default', date: '2026-02-06', source: 'l16-test', summary: 'mixed tier allowed', detail: '' },
+        { slug: EXCLUDED_SLUG, source_id: 'default', date: '2026-02-06', source: 'l16-test', summary: 'mixed tier refused', detail: '' },
+      ])).rejects.toThrow(/private-write routing is ARMED.*excluded_people_policy/);
+      expect(await totalTimelineRows()).toBe(0);
+
       await expect(addProjectedPageTimeline(engine, 'default', [
         { slug: PLAIN_ALPHA_SLUG, date: '2026-02-03', source: 'l16-test', summary: 'projected alpha', detail: '' },
         { slug: UNRESOLVED_SLUG, date: '2026-02-03', source: 'l16-test', summary: 'projected unresolved', detail: '' },
@@ -419,6 +432,7 @@ describe('L16 batch D1 guard parity and all-or-nothing writes on PGLite', () => 
     const listSourcesSpy = spyOn(engine, 'listAllSources');
     const getConfigSpy = spyOn(engine, 'getConfigValues');
     const getPageSpy = spyOn(engine, 'getPage');
+    const snapshotBatchSpy = spyOn(engine, 'readPageSnapshotsBatch');
     const rawSpy = spyOn(engine, 'executeRaw');
 
     try {
@@ -427,14 +441,12 @@ describe('L16 batch D1 guard parity and all-or-nothing writes on PGLite', () => 
       expect(getPageSpy).toHaveBeenCalledTimes(0);
       expect(listSourcesSpy).toHaveBeenCalledTimes(1);
       expect(getConfigSpy).toHaveBeenCalledTimes(1);
-
-      const pageQueries = rawSpy.mock.calls.map(call => String(call[0]));
-      expect(pageQueries.filter(sql => sql.includes('SELECT slug, type, title FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])'))).toHaveLength(1);
-      expect(pageQueries.filter(sql => sql.includes('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL'))).toHaveLength(1);
+      expect(snapshotBatchSpy).toHaveBeenCalledTimes(2);
     } finally {
       listSourcesSpy.mockRestore();
       getConfigSpy.mockRestore();
       getPageSpy.mockRestore();
+      snapshotBatchSpy.mockRestore();
       rawSpy.mockRestore();
     }
   });
@@ -482,6 +494,24 @@ describe('L16 batch D1 guard on PostgresEngine (fake postgres.js wire trace)', (
     const requestedPages = opts.requestedPages ?? [];
     const privateLive = new Set(opts.privateLiveSlugs ?? []);
     const fake = makeFakeSql((stmt: RecordedStatement) => {
+      if (stmt.text.includes('WITH wanted AS')) {
+        const slugs = (stmt.params[0] as string[]) ?? [];
+        const sourceIds = (stmt.params[1] as string[]) ?? [];
+        return slugs.flatMap((slug, index) => {
+          const sourceId = sourceIds[index];
+          const requested = requestedPages.find(row => sourceId === 'default' && row.slug === slug);
+          const livePrivate = sourceId === 'lg-private' && privateLive.has(slug);
+          if (!requested && !livePrivate) return [];
+          return [{
+            batch_n: index + 1, batch_slug: slug, batch_source_id: sourceId, id: index + 1,
+            source_id: sourceId, slug, type: requested?.type ?? 'person', title: requested?.title ?? 'Private page',
+            compiled_truth: '', timeline: '', frontmatter: {}, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+            source_incarnation: '1', source_config: {}, snapshot_tags: [], snapshot_withdrawals: [], snapshot_global_purges: { count: 0, latest: null },
+            snapshot_source_withdrawals: null, body_storage: 'single', deleted_at: null,
+          }];
+        });
+      }
+      if (stmt.text.includes('WITH chosen AS')) return [];
       if (stmt.text.includes('FROM sources')) {
         return [
           {
@@ -543,10 +573,11 @@ describe('L16 batch D1 guard on PostgresEngine (fake postgres.js wire trace)', (
       expect(inserted).toBe(2);
 
       const statements = fake.statements();
-      expect(statements.filter(s => s.text.includes('FROM sources'))).toHaveLength(1);
+      expect(statements.filter(s => s.text.includes('SELECT id, name, local_path, last_sync_at, config'))).toHaveLength(1);
       expect(statements.filter(s => s.text.includes('FROM config'))).toHaveLength(1);
-      expect(statements.filter(s => s.text.includes('SELECT slug, type, title FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])'))).toHaveLength(1);
-      expect(statements.filter(s => s.text.includes('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL'))).toHaveLength(1);
+      expect(statements.filter(s => s.text.includes('WITH wanted AS'))).toHaveLength(2);
+      expect(statements.filter(s => s.text.includes('SELECT slug, type, title FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])'))).toHaveLength(0);
+      expect(statements.filter(s => s.text.includes('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL'))).toHaveLength(0);
       expect(statements.filter(s => s.text.includes('INSERT INTO timeline_entries'))).toHaveLength(1);
       expect(statements.every(s => s.lane === 'tx')).toBe(true);
       expect(fake.trace.some(entry => entry.kind === 'event' && entry.event === 'commit')).toBe(true);
