@@ -83,6 +83,27 @@ describe('#6780 guard: every getConfig() key under src/ is registered or recorde
     expect(scanConfigReads(ROOT, 'test/fixtures/config-reader-name-only')).toEqual([]);
   });
 
+  test('reader provenance: aliased reader imports and renamed engine receivers count, unrelated imports and receivers do not', () => {
+    const fixture = scanConfigReads(join(ROOT, 'test/fixtures/config-reader-provenance'));
+    const keys = (r: ConfigRead) => (r.target.kind === 'keys' ? r.target.keys : []);
+    expect(fixture.map((r) => ({ method: r.method, keys: keys(r) })).sort((a, b) => a.keys.join().localeCompare(b.keys.join()))).toEqual([
+      { method: 'getConfigValues', keys: ['fixture.aliased_reader'] },
+      { method: 'getConfig', keys: ['fixture.chained_engine'] },
+      { method: 'getConfig', keys: ['fixture.renamed_engine'] },
+      { method: 'getConfig', keys: ['fixture.this_in_engine'] },
+    ]);
+  });
+
+  test('a real engine read through a receiver outside the old name list is scanned (src/core/egress-budget.ts)', () => {
+    expect(reads.some((r) => r.file === 'src/core/egress-budget.ts' && r.method === 'getConfig')).toBe(true);
+  });
+
+  test('an imported reader takes its key from the parameter named key, not the first argument', () => {
+    const stats = reads.filter((r) => r.file === 'src/core/rust-engine/store-members/stats.ts');
+    expect(stats.length).toBeGreaterThan(0);
+    expect(stats.every((r) => r.expr === 'key')).toBe(true);
+  });
+
   test('resolved keys are registered or internal state', () => {
     const bad: string[] = [];
     for (const r of literal) {
