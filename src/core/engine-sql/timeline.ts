@@ -255,6 +255,8 @@ export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, 
 
 export async function upsertEventProjection(exec: SqlExecutor, opts: { depthSlug: string; eventSlug: string; date: string; summary: string; detail?: string; sourceId?: string }): Promise<{ projected: boolean }> {
     const sourceId = opts.sourceId ?? 'default';
+    // The conflict key is (event, date). Apply the update only when the stored
+    // page_id is already this depth page, so any other owner keeps the row.
     const rows = (await exec.run(sqlFragment`
       INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
       SELECT dp.id, ${opts.date}::date, ${'life-chronicle:event:' + opts.eventSlug}, ${opts.summary}, ${opts.detail ?? ''}, ep.id
@@ -264,6 +266,7 @@ export async function upsertEventProjection(exec: SqlExecutor, opts: { depthSlug
       ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
       DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail,
                     page_id = EXCLUDED.page_id, source = EXCLUDED.source
+      WHERE timeline_entries.page_id = EXCLUDED.page_id
       RETURNING id`)).rows;
     return { projected: rows.length > 0 };
   }
