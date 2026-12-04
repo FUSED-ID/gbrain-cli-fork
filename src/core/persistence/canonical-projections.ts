@@ -34,6 +34,7 @@ import { openedFactRowSql } from './context.ts';
 import { fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
+import { enforcePrivatePageWrite } from '../private-source-routing.ts';
 
 const FENCE_PAIRS=[{begin:FACTS_FENCE_BEGIN,end:FACTS_FENCE_END},{begin:TAKES_FENCE_BEGIN,end:TAKES_FENCE_END}];
 
@@ -617,6 +618,9 @@ export async function reprojectTimelineRow(tx: BrainEngine, pageId: number, body
   row: { date: string; source: string | null; summary: string }): Promise<boolean> {
   const entry = canonicalTimeline(body, slug).get(timelineKey({ ...row, date: String(row.date) }));
   if (!entry) return false;
+  const [page] = await tx.executeRaw<{ source_id: string; slug: string }>('SELECT source_id, slug FROM pages WHERE id=$1', [pageId]);
+  if (!page) return false;
+  await enforcePrivatePageWrite(tx, { requestedSourceId: page.source_id, slug: page.slug });
   await insertCanonicalTimeline(tx, pageId, [entry]);
   return true;
 }
@@ -725,6 +729,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   return async (tx, pageId) => {
     const id = pageId ?? (await tx.readPageSnapshot(slug, { sourceId }))?.page.id;
     if (id == null) return { timelineRowsRemoved: null };
+    if (timeline.size || deletionRows.length || refreshRows.length) await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug });
     // #5969: only rows this statement actually deleted count; a row changed since preparation is left alone and uncounted.
     const removedDates: string[] = [];
     // W1 #6783 §12 (a): a timeline row or take more trusted than the writer is never deleted, replaced or deactivated by

@@ -2,8 +2,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../src/core/trust/timeline-projection.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
 const PRIVATE_SLUG = 'people/d1-timeline-target';
 const PUBLIC_SLUG = 'notes/d1-timeline-public';
@@ -12,51 +15,63 @@ const DENY = `## Family deny-list\n| Slug pattern | Name |\n|---|---|\n| \`peopl
 const PRIVATE_PAGE = { type: 'person' as const, title: TITLE, compiled_truth: 'private body', timeline: '', frontmatter: {} };
 const PUBLIC_PAGE = { type: 'note' as const, title: 'Public timeline page', compiled_truth: 'public body', timeline: '', frontmatter: {} };
 
-let engine: PGLiteEngine;
-let privateDir: string;
+for (const backend of testBackends()) {
+  describe(`[${backend}] D1 timeline write guards`, () => {
+    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+    let engine: BrainEngine;
+    let close: (() => Promise<void>) | undefined;
+    let privateDir: string;
 
-async function seedPrivate(): Promise<void> {
-  await engine.putPage(PRIVATE_SLUG, PRIVATE_PAGE, { sourceId: 'default', migrationWrite: true });
-}
+    async function seedPrivate(): Promise<void> {
+      await engine.putPage(PRIVATE_SLUG, PRIVATE_PAGE, { sourceId: 'default', migrationWrite: true });
+    }
 
-async function seedPublic(): Promise<void> {
-  await engine.putPage(PUBLIC_SLUG, PUBLIC_PAGE, { sourceId: 'default' });
-}
+    async function seedPublic(): Promise<void> {
+      await engine.putPage(PUBLIC_SLUG, PUBLIC_PAGE, { sourceId: 'default' });
+    }
 
-async function timelineCount(slug: string): Promise<number> {
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT count(*)::int AS n FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE p.slug = $1 AND p.source_id = 'default'`,
-    [slug],
-  );
-  return Number(rows[0]!.n);
-}
+    async function timelineCount(slug: string): Promise<number> {
+      const rows = await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE p.slug = $1 AND p.source_id = 'default'`,
+        [slug],
+      );
+      return Number(rows[0]!.n);
+    }
 
-beforeAll(async () => {
-  privateDir = mkdtempSync(join(tmpdir(), 'gbrain-d1-timeline-private-'));
-  writeFileSync(join(privateDir, '_brain-filing-rules.md'), '# filing rules\n');
-  writeFileSync(join(privateDir, '_excluded-people.md'), DENY);
-  engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  await engine.executeRaw(`UPDATE sources SET config = jsonb_set(jsonb_set(COALESCE(config, '{}'::jsonb), '{federated}', 'true'::jsonb), '{facts_visibility}', '"world"'::jsonb) WHERE id = 'default'`);
-  await engine.executeRaw(
-    `INSERT INTO sources (id, name, local_path, config) VALUES ('lg-private', 'LG private', $1, '{}'::jsonb)
-     ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, config = EXCLUDED.config`,
-    [privateDir],
-  );
-}, 120_000);
+    beforeAll(async () => {
+      privateDir = mkdtempSync(join(tmpdir(), `gbrain-d1-timeline-private-${backend}-`));
+      writeFileSync(join(privateDir, '_brain-filing-rules.md'), '# filing rules\n');
+      writeFileSync(join(privateDir, '_excluded-people.md'), DENY);
+      if (backend === 'postgres') {
+        const pg = await isolatedPersistencePostgres(databaseUrl!);
+        engine = pg.engine;
+        close = pg.close;
+      } else {
+        const pglite = new PGLiteEngine();
+        await pglite.connect({});
+        await pglite.initSchema();
+        engine = pglite;
+      }
+      await engine.executeRaw(`UPDATE sources SET config = jsonb_set(jsonb_set(COALESCE(config, '{}'::jsonb), '{federated}', 'true'::jsonb), '{facts_visibility}', '"world"'::jsonb) WHERE id = 'default'`);
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, local_path, config) VALUES ('lg-private', 'LG private', $1, '{}'::jsonb)
+         ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, config = EXCLUDED.config`,
+        [privateDir],
+      );
+    }, 120_000);
 
-beforeEach(async () => {
-  await engine.executeRaw(`DELETE FROM page_versions`);
-  await engine.executeRaw(`DELETE FROM pages`);
-});
+    beforeEach(async () => {
+      await engine.executeRaw(`DELETE FROM page_versions`);
+      await engine.executeRaw(`DELETE FROM pages`);
+    });
 
-afterAll(async () => {
-  await engine.disconnect();
-  rmSync(privateDir, { recursive: true, force: true });
-});
+    afterAll(async () => {
+      if (close) await close();
+      else await (engine as PGLiteEngine).disconnect();
+      rmSync(privateDir, { recursive: true, force: true });
+    });
 
-describe('D1 timeline write guards on PGLite', () => {
+    describe('timeline writes', () => {
   test('batch refuses every target before writing any row', async () => {
     await seedPrivate();
     await seedPublic();
@@ -96,4 +111,6 @@ describe('D1 timeline write guards on PGLite', () => {
     })).rejects.toThrow(/private-write routing is ARMED/);
     expect(await timelineCount(PRIVATE_SLUG)).toBe(0);
   });
-});
+    });
+  });
+}

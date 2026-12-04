@@ -22,6 +22,7 @@ import { deriveTrust, lowerDerivedPageIn } from '../../trust/taint.ts';
 import { derivedGateConfig, derivedGateInput, timelineRowAllowed } from '../../trust/derived-gate.ts';
 import { assessTimelineForGate, type WriteGateAssessment } from '../../write-gate.ts';
 import { recordWriteGateReceipt } from '../../write-gate-store.ts';
+import { enforcePrivatePageWrite } from '../../private-source-routing.ts';
 import type { EmptySourceProof } from '../proofs.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
 import { markdownItem, pageIdentityHash, pagePreimage, preimageIdentity, readPageRows, type PageRowData } from './page.ts';
@@ -259,6 +260,7 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
     await retireDerivedPagesInTransaction(tx, key.sourceId, itemKeys, retiredBy);
   },
   async restoreItem(tx, key, itemKey, preimage) {
+    await enforcePrivatePageWrite(tx, { requestedSourceId: key.sourceId, slug: depthOf(key) });
     const frontmatter = { ...(preimage.frontmatter as Record<string, unknown>) };
     for (const stamp of RESERVED_RETIREMENT_KEYS) delete frontmatter[stamp];
     delete frontmatter.type;
