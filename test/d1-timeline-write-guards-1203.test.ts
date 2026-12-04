@@ -19,7 +19,7 @@ const PRIVATE_TWIN_SLUG = 'notes/d1-1203-private-twin';
 const PUBLIC_TWIN_SLUG = 'notes/d1-1203-public-twin';
 const EVENT_PRIVATE_SLUG = 'events/d1-1203-private-event';
 const EVENT_PUBLIC_SLUG = 'events/d1-1203-public-event';
-const PRIVATE_EVENT_TWIN_SLUG = 'people/d1-1203-private-event-twin';
+const PUBLIC_EVENT_TWIN_SLUG = 'notes/d1-1203-public-event-twin';
 const TITLE = 'D1 1203 Private';
 const DENY = `## Family deny-list\n| Slug pattern | Name |\n|---|---|\n| \`people/d1-1203-*\` | ${TITLE} |\n`;
 const SEPARATOR = String.fromCharCode(0x2014);
@@ -165,18 +165,30 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw<{ event_page_id: number }>(
         'SELECT event_page_id FROM timeline_entries WHERE page_id=$1', [privateOwner])).toEqual([{ event_page_id: eventFrom }]);
 
-      const privateTwin = await seed(PRIVATE_EVENT_TWIN_SLUG, PAGE);
-      const publicSurvivor = await seed('notes/d1-1203-event-owner-survivor', PUBLIC_PAGE);
+      // Twin and survivor are both public, so only the event-owner guard (twin-merge.ts, enforcePrivateTimelineEventOwners)
+      // can refuse: the private page is the owner of a row whose event reference the merge would move.
+      const eventTwin = await seed(PUBLIC_EVENT_TWIN_SLUG, PUBLIC_PAGE);
+      const eventSurvivor = await seed('notes/d1-1203-event-owner-survivor', PUBLIC_PAGE);
       await engine.executeRaw(
         `INSERT INTO timeline_entries(page_id,event_page_id,date,source,summary,detail)
-         VALUES($1,$2,'2026-01-03','d1-1203','private twin owner','detail')`, [privateOwner, privateTwin]);
+         VALUES($1,$2,'2026-01-03','d1-1203','private twin owner','detail')`, [privateOwner, eventTwin]);
       await privateRefusal(engine.transaction(tx => mergeTwinInto(tx, {
         sourceId: 'default', incarnation: 'd1-1203',
-        survivor: { page_id: publicSurvivor, slug: 'notes/d1-1203-event-owner-survivor' },
-        twin: { page_id: privateTwin, slug: PRIVATE_EVENT_TWIN_SLUG },
+        survivor: { page_id: eventSurvivor, slug: 'notes/d1-1203-event-owner-survivor' },
+        twin: { page_id: eventTwin, slug: PUBLIC_EVENT_TWIN_SLUG },
       })));
       expect(await engine.executeRaw<{ event_page_id: number }>(
-        'SELECT event_page_id FROM timeline_entries WHERE page_id=$1 AND summary=$2', [privateOwner, 'private twin owner'])).toEqual([{ event_page_id: privateTwin }]);
+        'SELECT event_page_id FROM timeline_entries WHERE page_id=$1 AND summary=$2', [privateOwner, 'private twin owner'])).toEqual([{ event_page_id: eventTwin }]);
+      expect((await engine.getPage(PUBLIC_EVENT_TWIN_SLUG, { sourceId: 'default' }))?.slug).toBe(PUBLIC_EVENT_TWIN_SLUG);
+    });
+
+    test('L5 rename-alias move refuses a private from-page into a public target without moving its row', async () => {
+      const privateFrom = await seed(PRIVATE_SLUG, PAGE);
+      const publicTo = await seed('notes/d1-1203-rename-public-target', PUBLIC_PAGE);
+      await addTimeline(privateFrom, 'private from row');
+      await privateRefusal(engine.transaction(tx => movePageIdReferences(tx, privateFrom, publicTo)));
+      expect(await timelineFor(PRIVATE_SLUG)).toEqual([{ page_id: privateFrom, summary: 'private from row' }]);
+      expect(await timelineFor('notes/d1-1203-rename-public-target')).toEqual([]);
     });
 
     test('timeline detail refresh refuses an excluded page before changing its row', async () => {
