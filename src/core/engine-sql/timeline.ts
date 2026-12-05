@@ -254,7 +254,7 @@ export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, 
 
 
 export async function upsertEventProjection(exec: SqlExecutor, opts: { depthSlug: string; eventSlug: string; date: string; summary: string; detail?: string; sourceId?: string }): Promise<{ projected: boolean }> {
-    const sourceId = opts.sourceId ?? 'default';
+    const sourceId = opts.sourceId || 'default';
     // The conflict key is (event, date). Apply the update only when the stored
     // page_id is already this depth page, so any other owner keeps the row.
     const rows = (await exec.run(sqlFragment`

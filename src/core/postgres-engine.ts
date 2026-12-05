@@ -2477,7 +2477,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async upsertEventProjection(opts: { depthSlug: string; eventSlug: string; date: string; summary: string; detail?: string; sourceId?: string }): Promise<{ projected: boolean }> {
-    const sourceId = opts.sourceId ?? 'default';
+    const sourceId = opts.sourceId || 'default';
     const write = async (tx: BrainEngine): Promise<{ projected: boolean }> => {
       await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: opts.depthSlug });
       await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: opts.eventSlug });
