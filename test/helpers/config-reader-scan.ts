@@ -163,13 +163,28 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
   /**
    * Receiver provenance, by binding rather than by variable name. A receiver is a config reader unless its binding
    * proves otherwise: a const object literal or function, a `new` of a class that is not an engine, or `this` in a
-   * class that is not an engine. A parameter, a binding the scan cannot see (a namespace import, a global) and a
-   * chain through another object count as readers, so a renamed engine binding is never dropped silently; a false
-   * positive shows up as an unregistered key instead.
+   * class that is not an engine. A parameter counts only when its name is `engine` or `tx`, or its declared type
+   * names `Engine` or `BrainEngine`. Any other parameter is recorded unresolved by the visitor, so a fake receiver
+   * cannot publish a key. A binding the scan cannot see (a namespace import, a global) and a chain through another
+   * object still count as readers.
    */
   const ENGINE_TYPE = /\b(?:BrainEngine|[A-Za-z]*Engine|ConfigReader|LegacyUnscopedRead|SqlExecutor|EngineSql)\b/;
+  const ENGINE_PARAM_TYPE = /\b(?:BrainEngine|Engine)\b/;
   const isEngineClass = (node: ts.ClassLikeDeclaration): boolean => (node.name !== undefined && /Engine$/.test(node.name.text))
     || (node.heritageClauses ?? []).some((h) => h.types.some((t) => ENGINE_TYPE.test(t.getText())));
+
+  const isEngineParameter = (node: ts.ParameterDeclaration): boolean => {
+    const name = ts.isIdentifier(node.name) ? node.name.text : '';
+    if (name === 'engine' || name === 'tx') return true;
+    return node.type !== undefined && ENGINE_PARAM_TYPE.test(node.type.getText());
+  };
+
+  const parameterReceiver = (raw: ts.Expression): ts.ParameterDeclaration | null => {
+    const e = strip(raw);
+    if (!ts.isIdentifier(e)) return null;
+    const binding = lookup(e, fileOf(e), 0);
+    return binding && ts.isParameter(binding as ts.Node) ? binding as ts.ParameterDeclaration : null;
+  };
 
   const isConfigReaderReceiver = (raw: ts.Expression): boolean => {
     const e = strip(raw);
@@ -188,9 +203,7 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
     const binding = lookup(e, fileOf(e), 0);
     if (!binding) return true;
     const node = binding as ts.Node;
-    // A parameter is a reader whatever its annotation: the source types engine bindings structurally
-    // (Pick<BrainEngine, 'getConfig'>, { getConfig(key): ... }, local aliases), so a type-name test drops real reads.
-    if (ts.isParameter(node)) return true;
+    if (ts.isParameter(node)) return isEngineParameter(node);
     if (ts.isFunctionLike(node) || ts.isForOfStatement(node)) return !ts.isFunctionLike(node);
     const init = strip(binding as ts.Expression);
     if (ts.isObjectLiteralExpression(init) || ts.isArrowFunction(init) || ts.isFunctionExpression(init)) return false;
@@ -372,7 +385,26 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
         const callee = n.expression;
         let reader: { method: ReaderName; keyArg: number } | null = null;
         if (ts.isPropertyAccessExpression(callee)) {
-          if (isReaderName(callee.name.text) && isConfigReaderReceiver(callee.expression)) reader = { method: callee.name.text, keyArg: 0 };
+          if (isReaderName(callee.name.text)) {
+            const param = parameterReceiver(callee.expression);
+            if (param && !isEngineParameter(param)) {
+              const arg = n.arguments[0];
+              if (arg) {
+                const name = callee.name.text;
+                const would = name === 'getConfigValues' ? elementsOf(arg, 0) : resolveExpr(arg, 0);
+                // A dynamic getConfigValues list on a non-engine receiver stays out of the inventory, as it does for a reader.
+                if (!(name === 'getConfigValues' && would.kind === 'unresolved')) {
+                  reads.push({
+                    file: relative(root, path),
+                    line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1,
+                    expr: arg.getText().replace(/\s+/g, ' '),
+                    method: name,
+                    target: would.kind === 'unresolved' ? would : { kind: 'unresolved', via: 'parameter' },
+                  });
+                }
+              }
+            } else if (isConfigReaderReceiver(callee.expression)) reader = { method: callee.name.text, keyArg: 0 };
+          }
         } else if (ts.isIdentifier(callee)) {
           reader = importedReader(callee);
         }

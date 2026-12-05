@@ -198,4 +198,13 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/sync-config-keys.ts', expr: 'key', why: P },
   { file: 'src/core/think/pages-budget.ts', expr: 'key', why: P },
   { file: 'src/mcp/publish-gates.ts', expr: 'key', why: P },
+  // Receivers whose parameter name is not engine or tx and whose declared type is not Engine or BrainEngine.
+  { file: 'src/core/ai/chat-fallback-planes.ts', expr: "'chat_fallback_chain'", why: P },
+  { file: 'src/core/ai/chat-fallback-planes.ts', expr: "'chat_fallback_on_refusal'", why: P },
+  { file: 'src/core/ai/legacy-model-pin.ts', expr: 'key', why: P },
+  { file: 'src/core/consent.ts', expr: 'SPEND_POSTURE_CONFIG_KEY', why: P },
+  { file: 'src/core/rust-engine/chunk-input.ts', expr: "'embedding_model'", why: P },
+  { file: 'src/core/rust-engine/chunk-input.ts', expr: 'key', why: P },
+  { file: 'src/core/rust-engine/store-members/common.ts', expr: 'key', why: P },
+  { file: 'src/core/rust-engine/store-members/vectors.ts', expr: 'key', why: P },
 ];

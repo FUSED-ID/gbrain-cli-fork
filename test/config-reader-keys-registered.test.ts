@@ -83,6 +83,20 @@ describe('#6780 guard: every getConfig() key under src/ is registered or recorde
     expect(scanConfigReads(ROOT, 'test/fixtures/config-reader-name-only')).toEqual([]);
   });
 
+  test('a parameter is a config reader only when its name or type is an engine', () => {
+    const fixture = scanConfigReads(join(ROOT, 'test/fixtures/config-reader-fake-receiver'));
+    const fake = fixture.filter((r) => r.expr.includes('fixture.fake_receiver'));
+    expect(fake).toHaveLength(1);
+    expect(fake[0]?.target).toEqual({ kind: 'unresolved', via: 'parameter' });
+    const keys = fixture.flatMap((r) => (r.target.kind === 'keys' ? r.target.keys : [])).sort();
+    expect(keys).toEqual([
+      'fixture.param_brain_engine',
+      'fixture.param_engine',
+      'fixture.param_engine_type',
+      'fixture.param_tx',
+    ]);
+  });
+
   test('reader provenance: aliased reader imports and renamed engine receivers count, unrelated imports and receivers do not', () => {
     const fixture = scanConfigReads(join(ROOT, 'test/fixtures/config-reader-provenance'));
     const keys = (r: ConfigRead) => (r.target.kind === 'keys' ? r.target.keys : []);
