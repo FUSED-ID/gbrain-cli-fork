@@ -10,13 +10,13 @@ import { capabilityMissing } from './errors.ts';
 import type { StoreBrain } from './store.ts';
 
 /** The model PGLite stamps on a chunk that names none: the gateway's, else the brain's `embedding_model` config, else `unconfigured`. */
-async function defaultModel(brain: StoreBrain): Promise<string> {
+async function defaultModel(engine: StoreBrain): Promise<string> {
   try {
     const gateway = await import('../ai/gateway.ts'); // engine-dynamic-import-ok
     const model = gateway.getEmbeddingModelProvenance();
     if (model) return model;
   } catch { /* the config row decides */ }
-  return (await brain.getConfig('embedding_model')) || 'unconfigured';
+  return (await engine.getConfig('embedding_model')) || 'unconfigured';
 }
 
 /**
@@ -24,13 +24,13 @@ async function defaultModel(brain: StoreBrain): Promise<string> {
  * of the input it was computed from; an image vector never gets here (the member refuses it first). A vector needs a
  * model label: with no chunk model and no configured one, the write throws, as PGLite's does.
  */
-export async function prepareChunks(brain: StoreBrain, chunks: ChunkInput[]): Promise<Record<string, unknown>[]> {
+export async function prepareChunks(engine: StoreBrain, chunks: ChunkInput[]): Promise<Record<string, unknown>[]> {
   if (chunks.length === 0) return [];
   // A registered embedding column changes which column and model PGLite writes; the store has neither.
   for (const key of ['search_embedding_column', 'embedding_columns']) {
-    if (await brain.getConfig(key)) throw capabilityMissing('chunks', `upsertChunks (config ${key} routes chunk writes to another embedding column)`);
+    if (await engine.getConfig(key)) throw capabilityMissing('chunks', `upsertChunks (config ${key} routes chunk writes to another embedding column)`);
   }
-  const fallback = await defaultModel(brain);
+  const fallback = await defaultModel(engine);
   if (fallback === 'unconfigured' && chunks.some((chunk) => chunk.embedding && !chunk.model)) {
     throw new Error('Embedding model provenance is unknown. Supply an explicit chunk model or run gbrain migrate embeddings --status before an explicit migration.');
   }
