@@ -11,7 +11,7 @@ import { assertPageRevision } from './page-state/types.ts';
 import { assertOriginUnclaimed, assertRevivalUnclaimed, classifyOriginUniqueViolation } from './persistence/origin-guard.ts';
 import { lockUnheldPageKeys, withHeldPageKeys, type HeldPageKeys } from './page-state/guards.ts';
 import { readPageSnapshot as readCanonicalPageSnapshot } from './page-state/snapshot.ts';
-import { readPageSnapshotsBatch } from './page-snapshot-batch.ts';
+import { readPageSnapshotsBatch, type PageSnapshotBatchOptions } from './page-snapshot-batch.ts';
 import { createPageVersion, type VersionHistory } from './page-state/versions.ts';
 import { moveSlugBindings, recordRenameAlias } from './page-state/rename-alias.ts';
 import { dropPhantomMigrationDuplicates } from './facts/ontology-rekey.ts';
@@ -1333,7 +1333,7 @@ export class PGLiteEngine implements BrainEngine {
     return readCanonicalPageSnapshot(this.executeRaw.bind(this), slug, opts);
   }
 
-  async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean }) {
+  async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: PageSnapshotBatchOptions) {
     return readPageSnapshotsBatch(this.executeRaw.bind(this), refs, opts);
   }
 

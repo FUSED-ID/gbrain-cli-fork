@@ -33,9 +33,21 @@ import type { GlobalPurgeMarker, PageSnapshot, PageWithdrawal } from './page-sta
 import { REVISION_BACKFILL_PENDING } from './page-state/types.ts';
 import type { ReadQuery } from './search/read-enrichment.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
+import type { Page } from './types.ts';
 import { rowToPage } from './utils.ts';
 
 export const PAGE_SNAPSHOT_BATCH_MAX_BYTES = 32 * 1024 * 1024;
+
+/** Columns an existence check loads. No page body, frontmatter, or withdrawal ledger. */
+export const PAGE_SNAPSHOT_IDENTITY_COLUMNS = ['id', 'source_id', 'slug', 'type', 'title', 'deleted_at'] as const;
+
+export interface PageSnapshotBatchOptions {
+  maxBytes?: number;
+  includeDeleted?: boolean;
+  absentIsNull?: boolean;
+  /** Load `PAGE_SNAPSHOT_IDENTITY_COLUMNS` only. The statement answers every ref; it does not read bodies. */
+  identityOnly?: boolean;
+}
 
 export const pageSnapshotKey = (sourceId: string, slug: string) => `${sourceId}\u0000${slug}`;
 
@@ -61,13 +73,47 @@ function withSourceWide(own: PageWithdrawal[], sourceWide: PageWithdrawal[]): Pa
   return [...merged, ...own.filter(w => w.purged)];
 }
 
+function identityPageSnapshot(row: Record<string, unknown>): PageSnapshot {
+  const page: Page = {
+    id: Number(row.id),
+    slug: String(row.slug),
+    type: String(row.type ?? ''),
+    title: row.title == null ? '' : String(row.title),
+    compiled_truth: '',
+    timeline: '',
+    frontmatter: {},
+    created_at: new Date(0),
+    updated_at: new Date(0),
+    source_id: String(row.source_id),
+    deleted_at: row.deleted_at == null ? null : new Date(String(row.deleted_at)),
+  };
+  return { page, tags: [], revision: REVISION_BACKFILL_PENDING, sourceIncarnation: '', withdrawals: [] };
+}
+
 export async function readPageSnapshotsBatch(
   query: ReadQuery,
   refs: ReadonlyArray<{ slug: string; sourceId: string }>,
-  opts: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean } = {},
+  opts: PageSnapshotBatchOptions = {},
 ): Promise<PageSnapshotBatch> {
   const snapshots = new Map<string, PageSnapshot>();
   if (!refs.length) return { snapshots, covered: 0 };
+  if (opts.identityOnly) {
+    const columns = PAGE_SNAPSHOT_IDENTITY_COLUMNS.map(column => `p.${column}`).join(', ');
+    const rows = await query<Record<string, unknown>>(`WITH wanted AS (
+    SELECT v.slug AS batch_slug, v.source_id AS batch_source_id, v.n AS batch_n
+    FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS v(slug, source_id, n)
+  )
+  SELECT w.batch_n, w.batch_slug, w.batch_source_id, ${columns}
+  FROM wanted w
+  LEFT JOIN pages p ON p.slug = w.batch_slug AND p.source_id = w.batch_source_id AND ($3::boolean OR p.deleted_at IS NULL)
+  ORDER BY w.batch_n`,
+    [refs.map(r => r.slug), refs.map(r => r.sourceId), opts.includeDeleted === true]);
+    for (const row of rows) {
+      if (row.id == null) continue;
+      snapshots.set(pageSnapshotKey(String(row.source_id), String(row.slug)), identityPageSnapshot(row));
+    }
+    return { snapshots, covered: rows.length };
+  }
   const rows = await query<Record<string, unknown>>(`WITH wanted AS (
     SELECT v.slug AS batch_slug, v.source_id AS batch_source_id, v.n AS batch_n, p.id AS batch_page_id,
       COALESCE(sum(octet_length(p.compiled_truth) + COALESCE(octet_length(p.timeline), 0))

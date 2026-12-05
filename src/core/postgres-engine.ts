@@ -10,7 +10,7 @@ import { assertOriginUnclaimed, assertRevivalUnclaimed, classifyOriginUniqueViol
 import { lockUnheldPageKeys, withHeldPageKeys, type HeldPageKeys } from './page-state/guards.ts';
 import { readPageSnapshot as readCanonicalPageSnapshot } from './page-state/snapshot.ts';
 import { readDeadline, readDeadlineSignal } from './read-deadline.ts';
-import { readPageSnapshotsBatch } from './page-snapshot-batch.ts';
+import { readPageSnapshotsBatch, type PageSnapshotBatchOptions } from './page-snapshot-batch.ts';
 import { createPageVersion, type VersionHistory } from './page-state/versions.ts';
 import { moveSlugBindings, recordRenameAlias } from './page-state/rename-alias.ts';
 import { dropPhantomMigrationDuplicates } from './facts/ontology-rekey.ts';
@@ -999,7 +999,7 @@ export class PostgresEngine implements BrainEngine {
     opts?.resolveAlias && opts.excludePrivate ? { alwaysTransaction: true, jitOff: true } : undefined);
   }
 
-  async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean }) {
+  async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: PageSnapshotBatchOptions) {
     const sourceIds = [...new Set(refs.map(ref => ref.sourceId))];
     return this.withScopedReadTransaction(sourceIds.length ? sourceIds : undefined, undefined, tx =>
       readPageSnapshotsBatch(async (query, params) => Array.from(await tx.unsafe(query, params as never, { prepare: true })) as never, refs, opts));

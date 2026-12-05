@@ -428,10 +428,10 @@ async function callerSeesOwner(engine: BrainEngine, pageId: number): Promise<boo
 }
 
 /**
- * Source-scoped exact snapshots for one source's slugs, read through `readPageSnapshotsBatch` (which binds the
- * source for Postgres RLS). Each statement answers a leading run of refs (`covered`, at least one); an absent page
- * in that run has no snapshot, and its absence stands: no per-slug re-read, so the query count follows the byte
- * budget of the bodies, never the number of absent slugs. An engine without the batch member reads each slug.
+ * Source-scoped identity rows for one source's slugs, read through `readPageSnapshotsBatch` with `identityOnly`
+ * (id, source_id, slug, type, title, deleted_at; no page bodies). Postgres binds the source for RLS. Each
+ * statement answers the whole run (`covered`); an absent page has no snapshot, and its absence stands: no
+ * per-slug re-read. An engine without the batch member reads each slug.
  */
 async function readScopedSnapshots(
   engine: BrainEngine,
@@ -450,7 +450,7 @@ async function readScopedSnapshots(
   const refs = slugs.map(slug => ({ slug, sourceId }));
   for (let start = 0; start < refs.length;) {
     const run = refs.slice(start);
-    const batch = await engine.readPageSnapshotsBatch(run, { ...(includeDeleted ? { includeDeleted: true } : {}), absentIsNull: true });
+    const batch = await engine.readPageSnapshotsBatch(run, { ...(includeDeleted ? { includeDeleted: true } : {}), absentIsNull: true, identityOnly: true });
     const covered = Math.min(run.length, Math.max(1, batch.covered));
     for (const ref of run.slice(0, covered)) {
       const snapshot = batch.snapshots.get(`${sourceId}\u0000${ref.slug}`);

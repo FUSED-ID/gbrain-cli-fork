@@ -516,6 +516,36 @@ describe('L16 batch D1 guard parity and all-or-nothing writes on PGLite', () => 
       rmSync(emptyDir, { recursive: true, force: true });
     }
   });
+
+  test('guard snapshot reads select only id, source_id, slug, type, title, deleted_at', async () => {
+    const columns = ['id', 'source_id', 'slug', 'type', 'title', 'deleted_at'];
+    const rawSpy = spyOn(engine, 'executeRaw');
+    try {
+      await enforcePrivatePageWriteBatch(engine, [{ requestedSourceId: 'default', slug: PLAIN_ALPHA_SLUG }]);
+      const sqls = rawSpy.mock.calls.map(call => String(call[0])).filter(sql => sql.includes('WITH wanted AS'));
+      expect(sqls.length).toBeGreaterThan(0);
+      for (const sql of sqls) {
+        expect(sql).toContain('WITH wanted AS');
+        expect(sql).not.toContain('compiled_truth');
+        expect(sql).not.toContain('p.*');
+        expect(sql).not.toContain('WITH chosen AS');
+        expect(sql).not.toContain('frontmatter');
+        expect(sql).not.toContain('fact_withdrawals');
+        expect(sql).not.toContain('fact_purges');
+        const selected = sql.match(/SELECT\s+w\.batch_n,\s*w\.batch_slug,\s*w\.batch_source_id,\s*(p\.[a-z_]+(?:,\s*p\.[a-z_]+)*)/);
+        expect(selected?.[1]?.split(',').map(part => part.trim().replace(/^p\./, ''))).toEqual(columns);
+      }
+    } finally {
+      rawSpy.mockRestore();
+    }
+  });
+
+  test('page snapshot identity column list is the guard existence projection', async () => {
+    const batch = await import('../src/core/page-snapshot-batch.ts');
+    expect([...(batch.PAGE_SNAPSHOT_IDENTITY_COLUMNS as readonly string[])]).toEqual([
+      'id', 'source_id', 'slug', 'type', 'title', 'deleted_at',
+    ]);
+  });
 });
 
 describe('L16 batch D1 guard on PostgresEngine (fake postgres.js wire trace)', () => {
