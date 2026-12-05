@@ -189,4 +189,52 @@ describe('D1 timeline owner guards read owners whatever the ambient scope (PGLit
     await enforcePrivateTimelinePageOwner(blind, empty);
     await enforcePrivateTimelineEventOwners(blind, empty);
   });
+
+  /** Counts `callerSeesOwner` selects. Other engine reads stay on the real engine. */
+  function countVisibility(base: BrainEngine): { engine: BrainEngine; selects: unknown[] } {
+    const selects: unknown[] = [];
+    const wrapped = new Proxy(base, {
+      get(target, key) {
+        if (key === 'executeRaw') {
+          return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) => {
+            if (sql === 'SELECT id FROM pages WHERE id=$1') selects.push(params?.[0]);
+            return target.executeRaw(sql, params, opts);
+          };
+        }
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as BrainEngine;
+    return { engine: wrapped, selects };
+  }
+
+  test('an allowed owner check does not run a visibility select per owner', async () => {
+    const pageOwner = await seed('notes/d1-scope-allowed-page', PUBLIC_PAGE);
+    await addRow(pageOwner, 'allowed page owner');
+    const eventFrom = await seed('events/d1-scope-allowed-from', PUBLIC_PAGE);
+    const ownerA = await seed('notes/d1-scope-allowed-a', PUBLIC_PAGE);
+    const ownerB = await seed('notes/d1-scope-allowed-b', PUBLIC_PAGE);
+    await addRow(ownerA, 'allowed event owner a', eventFrom);
+    // The event dedup key is (event_page_id, date). A second owner needs another date.
+    await engine.executeRaw(
+      `INSERT INTO timeline_entries(page_id,event_page_id,date,source,summary,detail)
+       VALUES($1,$2,'2026-01-02','d1-scope',$3,'detail')`,
+      [ownerB, eventFrom, 'allowed event owner b']);
+
+    const page = countVisibility(engine);
+    await enforcePrivateTimelinePageOwner(page.engine, pageOwner);
+    const event = countVisibility(engine);
+    await enforcePrivateTimelineEventOwners(event.engine, eventFrom);
+    expect({
+      pageOwners: 1,
+      pageVisibilitySelects: page.selects.length,
+      eventOwners: 2,
+      eventVisibilitySelects: event.selects.length,
+    }).toEqual({
+      pageOwners: 1,
+      pageVisibilitySelects: 0,
+      eventOwners: 2,
+      eventVisibilitySelects: 0,
+    });
+  });
 });

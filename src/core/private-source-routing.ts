@@ -506,7 +506,10 @@ interface TimelinePageIdentity { id: number | null; source_id: string | null; sl
 function readOwnerIdentities(engine: BrainEngine, sql: string, params: unknown[]): Promise<Array<TimelinePageIdentity & { owner_id: number }>> {
   const read = (db: Pick<BrainEngine, 'executeRaw'>) => db.executeRaw<TimelinePageIdentity & { owner_id: number }>(sql, params);
   const guardRead = (engine as BrainEngine & { ownerGuardBoundedRead?: BrainEngine['keywordBoundedRead'] }).ownerGuardBoundedRead;
-  if (typeof guardRead === 'function') return guardRead.call(engine, read);
+  if (typeof guardRead === 'function') {
+    // `.call` does not keep the generic, so the row type is stated here.
+    return guardRead.call(engine, read) as Promise<Array<TimelinePageIdentity & { owner_id: number }>>;
+  }
   return typeof engine.keywordBoundedRead === 'function' ? engine.keywordBoundedRead(read) : read(engine);
 }
 
@@ -524,14 +527,24 @@ async function enforceTimelineOwner(engine: BrainEngine, page: TimelinePageIdent
     await refuseUnresolvedTimelineOwner(engine, Number(page.owner_id));
     return;
   }
-  const visible = await callerSeesOwner(engine, Number(page.id));
-  await enforcePrivatePageWrite(engine, {
-    requestedSourceId: page.source_id,
-    slug: page.slug,
-    entityType: page.type ?? undefined,
-    entityName: page.title ?? undefined,
-    ...(visible ? {} : { refusalLabel: `page id ${page.id}` }),
-  });
+  try {
+    await enforcePrivatePageWrite(engine, {
+      requestedSourceId: page.source_id,
+      slug: page.slug,
+      entityType: page.type ?? undefined,
+      entityName: page.title ?? undefined,
+    });
+  } catch (error) {
+    // The visibility read only renames a refusal. An allowed write does not run it.
+    if (!isPrivatePageWriteRefusal(error)) throw error;
+    if (await callerSeesOwner(engine, Number(page.id))) throw error;
+    if (!(error instanceof PrivatePageWriteRefusalError)) throw error;
+    const message = error.message.replace(
+      /(routed page write for ')([\s\S]*?)(' must land in private source ')/,
+      `$1page id ${page.id}$3`,
+    );
+    throw message === error.message ? error : new PrivatePageWriteRefusalError(message);
+  }
 }
 
 /** Guard a timeline owner identified by its page id before an owner-keyed write. */
