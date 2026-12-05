@@ -114,7 +114,27 @@ describe('D1 timeline owner guards read owners whatever the ambient scope (PGLit
     const privateId = await seed(PRIVATE_OWNER, PRIVATE_PAGE);
     await addRow(privateId, 'owner row');
     const message = await refusal(enforcePrivateTimelinePageOwner(hideAmbientPages(engine), privateId));
+    expect(message).toContain(`'page id ${privateId}'`);
+    expect(message).not.toContain(PRIVATE_OWNER);
+    expect(message).toContain('(excluded_people_policy)');
+  });
+
+  test('a private owner the caller can see is still named by slug', async () => {
+    const privateId = await seed(PRIVATE_OWNER, PRIVATE_PAGE);
+    await addRow(privateId, 'visible owner row');
+    const message = await refusal(enforcePrivateTimelinePageOwner(engine, privateId));
     expect(message).toContain(`'${PRIVATE_OWNER}'`);
+    expect(message).not.toContain(`page id ${privateId}`);
+    expect(message).toContain('(excluded_people_policy)');
+  });
+
+  test('event-owner guard names a hidden owner by page id, not slug', async () => {
+    const eventFrom = await seed('events/d1-scope-hidden-from', PUBLIC_PAGE);
+    const privateOwner = await seed(PRIVATE_OWNER, PRIVATE_PAGE);
+    await addRow(privateOwner, 'hidden event owner', eventFrom);
+    const message = await refusal(enforcePrivateTimelineEventOwners(hideAmbientPages(engine), eventFrom));
+    expect(message).toContain(`'page id ${privateOwner}'`);
+    expect(message).not.toContain(PRIVATE_OWNER);
     expect(message).toContain('(excluded_people_policy)');
   });
 

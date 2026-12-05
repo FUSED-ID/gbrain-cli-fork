@@ -137,7 +137,8 @@ describe.skipIf(!hasDatabase())('D1 timeline owner guards under Postgres RLS', (
     const row = await addRow(ids.owner!, 'event owner move', ids.eventFrom!);
     const error = await refusalOf(() => asRole(engine, tx => movePageIdReferences(tx, ids.eventFrom!, ids.eventTo!)));
     expect(isPrivatePageWriteRefusal(error)).toBe(true);
-    expect(String((error as Error).message)).toContain(`'${ownerSlug}'`);
+    expect(String((error as Error).message)).toContain(`'page id ${ids.owner}'`);
+    expect(String((error as Error).message)).not.toContain(ownerSlug);
     expect((await rowOf(row))?.event_page_id).toBe(ids.eventFrom!);
   });
 
@@ -149,7 +150,8 @@ describe.skipIf(!hasDatabase())('D1 timeline owner guards under Postgres RLS', (
       twin: { page_id: ids.twin!, slug: 'notes/d1-rlso-twin' },
     })));
     expect(isPrivatePageWriteRefusal(error)).toBe(true);
-    expect(String((error as Error).message)).toContain(`'${ownerSlug}'`);
+    expect(String((error as Error).message)).toContain(`'page id ${ids.owner}'`);
+    expect(String((error as Error).message)).not.toContain(ownerSlug);
     expect((await rowOf(row))?.event_page_id).toBe(ids.twin!);
   });
 

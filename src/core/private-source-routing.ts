@@ -400,6 +400,11 @@ export interface PrivatePageWriteTarget {
   entityType?: string;
   entityName?: string;
   content?: string;
+  /**
+   * Text to name in a refusal instead of `slug`. Set when the page was found only by the unscoped guard read and an
+   * ambient read cannot see it, so the caller does not learn the slug.
+   */
+  refusalLabel?: string;
 }
 
 function isPersonishTarget(target: PrivatePageWriteTarget, entityType: string | undefined): boolean {
@@ -408,8 +413,18 @@ function isPersonishTarget(target: PrivatePageWriteTarget, entityType: string | 
     || /^type:\s*person\s*$/mi.test(target.content ?? '');
 }
 
-function privatePageWriteRefusalError(slug: string, sourceId: string, reason: PrivateWriteRoute['reason']): Error {
-  return new Error(`private-write routing is ARMED: routed page write for '${slug}' must land in private source '${sourceId}' (${reason}).`);
+function refusalName(target: PrivatePageWriteTarget): string {
+  return target.refusalLabel ?? target.slug;
+}
+
+function privatePageWriteRefusalError(label: string, sourceId: string, reason: PrivateWriteRoute['reason']): Error {
+  return new Error(`private-write routing is ARMED: routed page write for '${label}' must land in private source '${sourceId}' (${reason}).`);
+}
+
+/** True when the caller's own read can see `pageId`. Does not widen scope: the unscoped guard read is a different path. */
+async function callerSeesOwner(engine: BrainEngine, pageId: number): Promise<boolean> {
+  const rows = await engine.executeRaw<{ id: number | string }>('SELECT id FROM pages WHERE id=$1', [pageId]);
+  return rows.some(row => Number(row.id) === pageId);
 }
 
 /**
@@ -496,11 +511,13 @@ async function enforceTimelineOwner(engine: BrainEngine, page: TimelinePageIdent
     await refuseUnresolvedTimelineOwner(engine, Number(page.owner_id));
     return;
   }
+  const visible = await callerSeesOwner(engine, Number(page.id));
   await enforcePrivatePageWrite(engine, {
     requestedSourceId: page.source_id,
     slug: page.slug,
     entityType: page.type ?? undefined,
     entityName: page.title ?? undefined,
+    ...(visible ? {} : { refusalLabel: `page id ${page.id}` }),
   });
 }
 
@@ -542,7 +559,7 @@ export async function enforcePrivatePageWrite(
   const route = await resolvePrivateWriteSource(engine, { ...target, entityType, entityName });
   if (!personish && !route.routed) return route;
   if (route.routed && route.sourceId !== target.requestedSourceId) {
-    throw privatePageWriteRefusalError(target.slug, route.sourceId, route.reason);
+    throw privatePageWriteRefusalError(refusalName(target), route.sourceId, route.reason);
   }
   return route;
 }
@@ -649,7 +666,7 @@ export async function enforcePrivatePageWriteBatch(
       continue;
     }
     if (route.routed && route.sourceId !== target.requestedSourceId) {
-      throw privatePageWriteRefusalError(target.slug, route.sourceId, route.reason);
+      throw privatePageWriteRefusalError(refusalName(target), route.sourceId, route.reason);
     }
     routes.push(route);
   }
