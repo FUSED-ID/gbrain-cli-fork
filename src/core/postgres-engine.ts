@@ -140,6 +140,7 @@ import { holdSchemaMigrationSessionLock, holdSchemaMigrationTransactionLock } fr
 import { assertSchemaNotAhead } from './schema-client-behind.ts';
 import { isPipelinableSearchRead, SEARCH_JIT_OFF, withSearchJitOff, withSearchSettings, type SearchSettings } from './postgres-engine/search-settings.ts';
 import { loadKeywordStatementTimeout } from './postgres-engine/keyword-statement-timeout.ts';
+import { loadOwnerGuardStatementTimeout } from './postgres-engine/owner-guard-statement-timeout.ts';
 import { applyPostgresForwardReferenceBootstrap } from './engine-sql/bootstrap.ts';
 import * as factsImpl from './engine-sql/facts.ts';
 import * as openLoopsImpl from './engine-sql/open-loops.ts';
@@ -323,6 +324,7 @@ export class PostgresEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
   private vectorIterativeScan?: Promise<boolean>;
   private keywordStatementTimeout?: Promise<string>;
+  private ownerGuardStatementTimeout?: Promise<string>;
   private keywordTimeouts = new KeywordTimeoutNegativeCache(Date.now, undefined, () => keywordRerunPoolIdle(enginePoolStats(this), this._disconnectPromise)); // #7082
   private readonly vectorScope = vectorScopeLoader(() => this.executeRaw<PageSourceStats>(PAGE_SOURCE_STATS_SQL), (ids, total) => this.executeRaw<ScopeChunkCount>(total ? SCOPE_CHUNKS_TOTAL_SQL : SCOPE_CHUNKS_SQL, [ids]));
   private readonly brainChunkEstimate = brainChunkEstimateLoader();
@@ -571,6 +573,7 @@ export class PostgresEngine implements BrainEngine {
   async connect(config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager }): Promise<void> {
     this.vectorIterativeScan = undefined;
     this.keywordStatementTimeout = undefined;
+    this.ownerGuardStatementTimeout = undefined;
     this._savedConfig = config;
     const url = config.database_url;
     if (config.poolSize) {
@@ -654,6 +657,7 @@ export class PostgresEngine implements BrainEngine {
   async disconnect(): Promise<void> {
     this.vectorIterativeScan = undefined;
     this.keywordStatementTimeout = undefined;
+    this.ownerGuardStatementTimeout = undefined;
     if (this._disconnectPromise) return this._disconnectPromise;
     const work = this.disconnectInternal();
     this._disconnectPromise = work;
@@ -1929,6 +1933,12 @@ export class PostgresEngine implements BrainEngine {
 
   async keywordBoundedRead<T>(read: (db: Pick<BrainEngine, 'executeRaw'>) => Promise<T>): Promise<T> {
     const statementTimeout = await this.keywordStatementTimeoutSetting();
+    return this.withScopedReadTransaction(undefined, undefined, tx => read(this.engineSqlOn(tx)), { alwaysTransaction: true, settings: { statement_timeout: statementTimeout } });
+  }
+
+  /** Timeline owner guard read: its own statement_timeout (privacy.owner_guard_statement_timeout_ms, default 8000), not the keyword search knob. */
+  async ownerGuardBoundedRead<T>(read: (db: Pick<BrainEngine, 'executeRaw'>) => Promise<T>): Promise<T> {
+    const statementTimeout = await (this.ownerGuardStatementTimeout ??= loadOwnerGuardStatementTimeout(this, undefined));
     return this.withScopedReadTransaction(undefined, undefined, tx => read(this.engineSqlOn(tx)), { alwaysTransaction: true, settings: { statement_timeout: statementTimeout } });
   }
 

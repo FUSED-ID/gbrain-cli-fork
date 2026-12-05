@@ -494,6 +494,8 @@ interface TimelinePageIdentity { id: number | null; source_id: string | null; sl
  */
 function readOwnerIdentities(engine: BrainEngine, sql: string, params: unknown[]): Promise<Array<TimelinePageIdentity & { owner_id: number }>> {
   const read = (db: Pick<BrainEngine, 'executeRaw'>) => db.executeRaw<TimelinePageIdentity & { owner_id: number }>(sql, params);
+  const guardRead = (engine as BrainEngine & { ownerGuardBoundedRead?: BrainEngine['keywordBoundedRead'] }).ownerGuardBoundedRead;
+  if (typeof guardRead === 'function') return guardRead.call(engine, read);
   return typeof engine.keywordBoundedRead === 'function' ? engine.keywordBoundedRead(read) : read(engine);
 }
 
