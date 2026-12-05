@@ -417,8 +417,19 @@ function refusalName(target: PrivatePageWriteTarget): string {
   return target.refusalLabel ?? target.slug;
 }
 
-function privatePageWriteRefusalError(label: string, sourceId: string, reason: PrivateWriteRoute['reason']): Error {
-  return new Error(`private-write routing is ARMED: routed page write for '${label}' must land in private source '${sourceId}' (${reason}).`);
+export const PRIVATE_PAGE_WRITE_REFUSAL_CODE = 'private_page_write_refusal';
+
+/** A routed page write the caller must not land in the requested source. Matched by class or `code`, not by message text. */
+export class PrivatePageWriteRefusalError extends Error {
+  readonly code = PRIVATE_PAGE_WRITE_REFUSAL_CODE;
+  constructor(message: string) {
+    super(message);
+    this.name = 'PrivatePageWriteRefusalError';
+  }
+}
+
+function privatePageWriteRefusalError(label: string, sourceId: string, reason: PrivateWriteRoute['reason']): PrivatePageWriteRefusalError {
+  return new PrivatePageWriteRefusalError(`private-write routing is ARMED: routed page write for '${label}' must land in private source '${sourceId}' (${reason}).`);
 }
 
 /** True when the caller's own read can see `pageId`. Does not widen scope: the unscoped guard read is a different path. */
@@ -505,7 +516,7 @@ function readOwnerIdentities(engine: BrainEngine, sql: string, params: unknown[]
  */
 async function refuseUnresolvedTimelineOwner(engine: BrainEngine, pageId: number): Promise<void> {
   if (!(await shouldAssertPrivateRouting(engine, DEFAULT_SOURCE_ID))) return;
-  throw new Error(`private-write routing is ARMED: routed page write for 'page id ${pageId}' cannot be checked: its timeline owner page is not visible (unresolved_timeline_owner).`);
+  throw new PrivatePageWriteRefusalError(`private-write routing is ARMED: routed page write for 'page id ${pageId}' cannot be checked: its timeline owner page is not visible (unresolved_timeline_owner).`);
 }
 
 async function enforceTimelineOwner(engine: BrainEngine, page: TimelinePageIdentity & { owner_id: number }): Promise<void> {
@@ -676,7 +687,8 @@ export async function enforcePrivatePageWriteBatch(
 }
 
 export function isPrivatePageWriteRefusal(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith('private-write routing is ARMED: routed page write for ');
+  if (error instanceof PrivatePageWriteRefusalError) return true;
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === PRIVATE_PAGE_WRITE_REFUSAL_CODE;
 }
 
 export async function enforcePrivateFactWrite(
