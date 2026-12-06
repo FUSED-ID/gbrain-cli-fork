@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runExtractFacts } from '../../src/core/cycle/extract-facts.ts';
 import { __setAfterDerivationSweepBatchForTests, __setBeforeDerivationWriteForTests, __setBeforeUnreadDerivationDeleteForTests, __setDerivationSweepLimitsForTests,
-  __setDerivationSweepWorkForTests, continueDerivationPurges, DERIVATION_SWEEP_LIMITS, derivationPurgeState, derivationSweepStatements, derivationSweepWork,
+  __setDerivationSweepWorkForTests, continueDerivationPurges, DERIVATION_SWEEP_LIMITS, derivationNeedles, derivationPurgeState, derivationSweepStatements, derivationSweepWork,
   segmentDeriveWork } from '../../src/core/page-body/segment-derive.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
 import { __setPurgeProbeLimitsForTests } from '../../src/core/facts/purge-verify.ts';
@@ -446,6 +446,17 @@ export function registerDerivationPurgeNormalizedCases(kind: 'pglite' | 'postgre
         complete(receipt);
       }, 600_000);
     }
+
+    test('a C-locale database folds a Greek capital claim onto final sigma and a Turkish dotted I onto JavaScript lowercase', async () => {
+      const greekUpper = '\u039f \u039a\u03a9\u0394\u0399\u039a\u039f\u03a3 \u03a4\u0397\u03a3 \u0391\u03a0\u039f\u0398\u0397\u039a\u0397\u03a3 \u0395\u0399\u039d\u0391\u0399 4401';
+      const greekLower = '\u03bf \u03ba\u03c9\u03b4\u03b9\u03ba\u03bf\u03c2 \u03c4\u03b7\u03c2 \u03b1\u03c0\u03bf\u03b8\u03b7\u03ba\u03b7\u03c2 \u03b5\u03b9\u03bd\u03b1\u03b9 4401';
+      const turkish = '\u0130ZM\u0130R DEPOSU KODU 5521';
+      const { needles } = await derivationNeedles(h.brain.engine, [greekUpper, greekLower, turkish, turkish.toLowerCase()]);
+      const texts = needles.map(n => n.trim());
+      expect(texts.filter(t => t.includes('4401'))).toHaveLength(1);
+      expect(texts.filter(t => t.includes('5521'))).toHaveLength(1);
+      expect(texts).toHaveLength(2);
+    });
   });
 }
 

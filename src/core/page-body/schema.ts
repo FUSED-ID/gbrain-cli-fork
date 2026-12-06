@@ -203,13 +203,30 @@ const sqlList = (values: readonly string[]) => values.map(v => `'${v}'`).join(',
 export const foldSql = (expr: string) => `replace(translate(${expr}, 'ς', 'σ'), 'i\u0307', 'i')`;
 
 /**
+ * Letters pg_catalog.lower leaves unchanged when LC_CTYPE is C. Greek capitals map to lowercase, sigma to the regular
+ * sigma (foldSql then meets a stored final sigma). Turkish dotted capital I maps to i, which is what foldSql leaves of
+ * the form JavaScript lowercases it to. PGLite has no ICU collation, and its own lower already folds these, so the
+ * translate is idempotent there. One map keeps the predicate on both engines. Fingerprint SQL is unchanged.
+ */
+export const LOCALE_CASE_FROM = '\u0391\u0392\u0393\u0394\u0395\u0396\u0397\u0398\u0399\u039a\u039b\u039c\u039d\u039e\u039f\u03a0\u03a1\u03a3\u03a4\u03a5\u03a6\u03a7\u03a8\u03a9\u0130';
+export const LOCALE_CASE_TO = '\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd\u03be\u03bf\u03c0\u03c1\u03c3\u03c4\u03c5\u03c6\u03c7\u03c8\u03c9i';
+
+/** Parentheses keep a caller expression that itself contains commas inside one translate argument. */
+const localeCaseSql = (expr: string) => `translate((${expr}), '${LOCALE_CASE_FROM}', '${LOCALE_CASE_TO}')`;
+
+export const localeLowerSql = (expr: string) => `pg_catalog.lower(${localeCaseSql(expr)})`;
+
+/** localeCaseSql, then gbrain_fact_normalize, then foldSql. Fingerprint SQL is unchanged. */
+export const normalizeFoldSql = (expr: string) => foldSql(`gbrain_fact_normalize(${localeCaseSql(expr)})`);
+
+/**
  * SQL predicate, the prefilter: `text`, lowered and folded, matches one of the patterns in the text[] parameter
  * `patterns` (from derivationNeedles): has a claim's words in the claim's order. Normalization only lowers, folds
  * characters to spaces and collapses spaces, keeping order, so the words of a claim a text holds occur in it in that
  * order (in a row's JSON text too: JSON escapes only quotes, backslashes and control characters, which no word holds);
  * a text this rejects never holds the claim.
  */
-const hasWordsSql = (text: string, patterns: string) => `${foldSql(`lower(${text})`)} LIKE ANY (${patterns}::text[])`;
+const hasWordsSql = (text: string, patterns: string) => `${foldSql(localeLowerSql(text))} LIKE ANY (${patterns}::text[])`;
 
 /** SQL predicate: derivation row `d`'s output and receipt JSON text passes the prefilter (see hasWordsSql). */
 export function derivationClaimCandidateSql(d: string, patterns: string): string {
@@ -230,7 +247,7 @@ export function derivationHoldsClaimSql(d: string, needles: string, patterns: st
     LATERAL (SELECT jsonb_path_query(doc.j, 'strict $.** ? (@.type() == "string")') #>> '{}' AS t
       UNION ALL SELECT jsonb_path_query(doc.j, 'strict $.** ? (@.type() == "object").keyvalue().key') #>> '{}') s
     WHERE CASE WHEN ${hasWordsSql('s.t', patterns)} THEN EXISTS (SELECT 1 FROM unnest(${needles}::text[]) k(n)
-      WHERE strpos(' ' || ${foldSql('gbrain_fact_normalize(s.t)')} || ' ', k.n) > 0) ELSE false END) ELSE false END`;
+      WHERE strpos(' ' || ${normalizeFoldSql('s.t')} || ' ', k.n) > 0) ELSE false END) ELSE false END`;
 }
 
 /**
