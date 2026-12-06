@@ -19,7 +19,7 @@ import { canonicalJson } from '../belief/keys.ts';
 import { planSegmentDerivations, segmentDerivationContextHash, type LiveSegment, type SegmentDerivationKind,
   type SegmentDerivationRow } from './derivations.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
-import { derivationClaimCandidateSql, derivationHoldsClaimSql, derivationScopeLockSql, derivationSweepScopeSql, foldSql } from './schema.ts';
+import { derivationClaimCandidateSql, derivationHoldsClaimSql, derivationScopeLockSql, derivationSweepScopeSql, normalizeFoldSql } from './schema.ts';
 import { bodyBlocks, type BodyBlock } from './segment-blocks.ts';
 import { ledgerApplies, readBodyLedger } from './segment-ledger.ts';
 import { SEGMENTER_VERSION } from './segmenter.ts';
@@ -345,12 +345,13 @@ export async function deleteRewrittenDerivations(engine: BrainEngine, pageId: nu
 export interface DerivationNeedles { needles: string[]; patterns: string[] }
 
 /**
- * The claims in the form the derivation predicates take, normalized by the database (gbrain_fact_normalize, then
- * foldSql), so the needle and the rows go through the same SQL. A claim that normalizes to nothing matches nothing.
+ * The claims in the form the derivation predicates take, normalized by the database (normalizeFoldSql: Greek capitals
+ * and Turkish dotted I mapped explicitly, then gbrain_fact_normalize, then foldSql), so the needle and the rows go
+ * through the same SQL. A claim that normalizes to nothing matches nothing.
  */
 export async function derivationNeedles(engine: Pick<BrainEngine, 'executeRaw'>, claims: readonly string[]): Promise<DerivationNeedles> {
   const list = [...new Set(claims.filter(Boolean))];
-  const rows = list.length ? await engine.executeRaw<{ f: string }>(`SELECT DISTINCT f COLLATE "C" AS f FROM (SELECT ${foldSql('gbrain_fact_normalize(c)')} AS f
+  const rows = list.length ? await engine.executeRaw<{ f: string }>(`SELECT DISTINCT f COLLATE "C" AS f FROM (SELECT ${normalizeFoldSql('c')} AS f
     FROM unnest($1::text[]) c) x WHERE f <> '' ORDER BY f`, [list]) : [];
   // A word holding a control character is spelled \uXXXX in a row's JSON text, so it cannot prefilter.
   const pattern = (text: string) => ['', ...text.split(' ').filter(t => t && !/[\u0000-\u001f]/.test(t)).map(t => t.replace(/[\\%_]/g, '\\$&')), ''].join('%');
