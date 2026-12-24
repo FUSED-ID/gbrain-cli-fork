@@ -147,7 +147,8 @@ for (const kind of testBackends()) {
       if (databaseUrl) ({ engine, close } = await isolatedPersistencePostgres(databaseUrl));
       else { const pglite = new PGLiteEngine(); await pglite.connect({ engine: 'pglite' } as never); await pglite.initSchema(); engine = pglite; close = () => pglite.disconnect(); }
       try {
-        await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'source-a') ON CONFLICT (id) DO NOTHING");
+        // DEC-2: the remote purge reader checks the intended world fact on a federated source.
+        await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('source-a', 'source-a', '{\"federated\":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config");
         await purgedPageScenario(engine, 'source-a', async () => (await purgeDeletedPagesCoordinated(engine, 72)).slugs, { remoteReader: true });
       } finally { await close(); }
     }, 240_000);

@@ -456,7 +456,9 @@ nothing for it. The Git effect commits the file. Outcomes are `mirrored`,
 `preview_changed` (its fix re-runs the preview; apply the new hash) or `failed`
 (the mirror's error code). Replaying an apply with the same hash finds each
 receipt and writes nothing (`replayed`), except that a page the mirror refused
-reports `refused` again.
+reports `refused` again. A protected Binder page is `refused` with
+`permission_denied` unless the apply carries
+[`--protected-page-override`](#protected-page-override).
 
 The rewrite replaces the file with the page's canonical render, so any other
 formatting differences in it are normalized as well. The old bytes stay in
@@ -1630,6 +1632,23 @@ and the result asks for a new preview; anything else that moved is
 `changed_since_preview`. Soft-deleted pages are purged for good by the
 autopilot purge phase 72 h after deletion; until then `gbrain restore <slug>
 --force` undoes one page (per slug; it writes the file back).
+
+<a id="protected-page-override"></a>
+**Protected Binder pages.** `ghost-pages` and
+[`segmented-mirror`](#segmented-mirror) refuse a page of the protected Binder
+family: its outcome is `refused` with reason `permission_denied`, the page and
+its file stay as they are, and the other pages of the run go through. To repair
+one after the user agrees, add the reason to the apply command:
+
+```bash
+gbrain repair ghost-pages --source default --apply --expect <hash> --yes --protected-page-override "<reason>"
+```
+
+The override covers every Binder page in that preview, so read the listing
+first. The operator and the reason are logged; the operator is the
+authenticated writer, never the flag. A refused `ghost-pages` apply uses up its
+approval, so preview again for a new hash. `segmented-mirror` accepts the same
+hash again.
 
 It refuses:
 

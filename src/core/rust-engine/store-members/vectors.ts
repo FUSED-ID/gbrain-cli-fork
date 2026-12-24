@@ -86,13 +86,13 @@ function refuseUnapplied(opts: SearchOpts): SearchOpts {
   return rest;
 }
 
-export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOpts], SearchResult[]> = async (brain, embedding, opts = {}) => {
+export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOpts], SearchResult[]> = async (engine, embedding, opts = {}) => {
   const o = takeOptions('searchVector', refuseUnapplied(opts), VECTOR_FILTERS, VECTOR_IGNORED) as SearchOpts;
   const model = guardModel(o.embeddingColumn);
   // The store keeps one vector column, `embedding`; a brain whose config routes vectors to another column is refused
   // as the embedding members refuse it, not answered from the wrong space.
   for (const key of ['search_embedding_column', 'embedding_columns']) {
-    if (await storeCall({ member: 'searchVector' }, () => brain.getConfig(key))) {
+    if (await storeCall({ member: 'searchVector' }, () => engine.getConfig(key))) {
       refuseMember('searchVector', `config ${key} selects another embedding column`);
     }
   }
@@ -102,8 +102,8 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     console.warn(`[gbrain] Warning: search limit clamped from ${o.limit} to ${cap}`);
   }
   // `excludePrivate` is the page policy `buildVisibilityClause` adds; a caller whose policy is wider refuses.
-  const policy = await storePagePolicy(brain, 'searchVector', o.excludePrivate);
-  await refuseUnmodelledLineage(brain, 'searchVector', policy);
+  const policy = await storePagePolicy(engine, 'searchVector', o.excludePrivate);
+  await refuseUnmodelledLineage(engine, 'searchVector', policy);
   const options = {
     limit,
     offset: jsNumber(Number(o.offset || 0)),
@@ -121,7 +121,7 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     exclude_private: policy ?? null,
   };
   const query = Array.from(embedding);
-  const rows: Record<string, unknown>[] = await storeCall({ member: 'searchVector' }, () => brain.searchVector(query, options));
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'searchVector' }, () => engine.searchVector(query, options));
   // PGLite's undated hit carries both date keys as null; a zero vector's score is NaN, which JSON carries as null.
   return rows.map((row) => rowToSearchResult({
     effective_date: null, effective_date_source: null, ...row, score: row.score ?? Number.NaN,

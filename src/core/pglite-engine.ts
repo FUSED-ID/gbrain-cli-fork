@@ -105,7 +105,7 @@ import { assertPageRevision } from './page-state/types.ts';
 import { assertOriginUnclaimed, assertRevivalUnclaimed, classifyOriginUniqueViolation } from './persistence/origin-guard.ts';
 import { lockUnheldPageKeys, withHeldPageKeys, type HeldPageKeys } from './page-state/guards.ts';
 import { readPageSnapshot as readCanonicalPageSnapshot } from './page-state/snapshot.ts';
-import { readPageSnapshotsBatch } from './page-snapshot-batch.ts';
+import { readPageSnapshotsBatch, type PageSnapshotBatchOptions } from './page-snapshot-batch.ts';
 import { createPageVersion, type VersionHistory } from './page-state/versions.ts';
 import { moveSlugBindings, recordRenameAlias } from './page-state/rename-alias.ts';
 import { dropPhantomMigrationDuplicates } from './facts/ontology-rekey.ts';
@@ -216,6 +216,7 @@ import type {
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, rowToChunk, rowToSearchResult, isUndefinedTableError, warnOncePerProcess } from './utils.ts';
+import { enforcePrivatePageWrite, enforcePrivatePageWriteBatch, enforcePrivateFactWrite, enforcePrivateTimelinePageOwner } from './private-source-routing.ts';
 import { executeRawJsonb, type SqlValue } from './sql-query.ts';
 import { sanitizeForJsonb, sanitizeText, buildLinkRows, buildTimelineRows } from './batch-rows.ts';
 import { PAGE_SORT_SQL } from './types.ts';
@@ -1373,7 +1374,7 @@ export class PGLiteEngine implements BrainEngine {
   async readPageSnapshot(slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null> {
     return readCanonicalPageSnapshot(this.executeRaw.bind(this), slug, opts);
   }
-  async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean }) {
+  async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: PageSnapshotBatchOptions) {
     return readPageSnapshotsBatch(this.executeRaw.bind(this), refs, opts);
   }
   async lockPageKeys(keys: readonly PageKey[]): Promise<void> {
@@ -1398,6 +1399,7 @@ export class PGLiteEngine implements BrainEngine {
     slug = validateSlug(slug);
     const write = async (tx: BrainEngine) => {
       const sourceId = opts?.sourceId ?? 'default';
+      if (!opts?.migrationWrite) await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug, entityType: page.type, entityName: page.title, frontmatter: page.frontmatter });
       await tx.lockPageKeys([{ sourceId, slug }]);
       if (opts?.expectedRevision !== undefined || opts?.force !== undefined) {
         assertPageRevision(await tx.readPageSnapshot(slug, { sourceId, includeDeleted: true }), opts);
@@ -1445,7 +1447,10 @@ export class PGLiteEngine implements BrainEngine {
     return pagesImpl.softDeletePages(this.engineSql, slugs, opts);
   }
   async restorePage(slug: string, opts?: { sourceId?: string }): Promise<boolean> {
-    return this.transaction(async tx => { await assertRevivalUnclaimed(tx, slug, opts?.sourceId); return pagesImpl.restorePage((tx as PGLiteEngine).engineSql, slug, opts); });
+    const sourceId = opts?.sourceId ?? 'default';
+    const page = await this.getPage(slug, { sourceId, includeDeleted: true });
+    if (page) await enforcePrivatePageWrite(this, { requestedSourceId: sourceId, slug, entityType: page.type, entityName: page.title, frontmatter: page.frontmatter });
+    return this.transaction(async tx => { await assertRevivalUnclaimed(tx, slug, sourceId); return pagesImpl.restorePage((tx as PGLiteEngine).engineSql, slug, opts); });
   }
   async purgeDeletedPages(
     olderThanHours: number,
@@ -1460,6 +1465,7 @@ export class PGLiteEngine implements BrainEngine {
     timeline: string,
     contentHash: string,
   ): Promise<void> {
+    await enforcePrivatePageWrite(this, { requestedSourceId: sourceId, slug });
     return pagesImpl.refreshPageBody(this.engineSql, slug, sourceId, compiledTruth, timeline, contentHash);
   }
 
@@ -2336,12 +2342,31 @@ export class PGLiteEngine implements BrainEngine {
     entry: TimelineInput,
     opts?: { skipExistenceCheck?: boolean; sourceId?: string },
   ): Promise<boolean> {
-    return timelineImpl.addTimelineEntry(this.engineSql, slug, entry, opts);
+    const sourceId = opts?.sourceId ?? 'default';
+    const write = async (tx: BrainEngine): Promise<boolean> => {
+      await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug });
+      return timelineImpl.addTimelineEntry((tx as PGLiteEngine).engineSql, slug, entry, opts);
+    };
+    return this._pageTransaction ? write(this) : this.transaction(write);
   }
 
   async addTimelineEntriesBatch(entries: TimelineBatchInput[], opts?: BatchOpts): Promise<number> {
     if (entries.length === 0) return 0;
-    return this.batchRetry(opts?.auditSite ?? 'addTimelineEntriesBatch', opts?.signal, () => timelineImpl.addTimelineEntriesBatch(this.engineSql, entries), entries.length);
+    const write = async (tx: BrainEngine): Promise<number> => {
+      const guarded = new Set<string>();
+      const targets: Array<{ requestedSourceId: string; slug: string }> = [];
+      for (const entry of entries) {
+        const sourceId = entry.source_id || 'default';
+        const key = `${sourceId}\0${entry.slug}`;
+        if (guarded.has(key)) continue;
+        guarded.add(key);
+        targets.push({ requestedSourceId: sourceId, slug: entry.slug });
+      }
+      await enforcePrivatePageWriteBatch(tx, targets);
+      return timelineImpl.addTimelineEntriesBatch((tx as PGLiteEngine).engineSql, entries);
+    };
+    return this.batchRetry(opts?.auditSite ?? 'addTimelineEntriesBatch', opts?.signal,
+      () => this._pageTransaction ? write(this) : this.transaction(write), entries.length);
   }
 
   async getTimeline(slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
@@ -2365,19 +2390,37 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async upsertEventProjection(opts: { depthSlug: string; eventSlug: string; date: string; summary: string; detail?: string; sourceId?: string }): Promise<{ projected: boolean }> {
-    return timelineImpl.upsertEventProjection(this.engineSql, opts);
+    const sourceId = opts.sourceId || 'default';
+    const write = async (tx: BrainEngine): Promise<{ projected: boolean }> => {
+      await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: opts.depthSlug });
+      await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug: opts.eventSlug });
+      return timelineImpl.upsertEventProjection((tx as PGLiteEngine).engineSql, opts);
+    };
+    return this._pageTransaction ? write(this) : this.transaction(write);
   }
 
   removeTimelineRows(pageId: number, rows: readonly timelineImpl.TimelineRowRemoval[]) { return timelineImpl.removeTimelineRows(this.engineSql, pageId, rows); }
-  updateTimelineDetails(pageId: number, rows: readonly timelineImpl.TimelineDetailRefresh[]) { return timelineImpl.updateTimelineDetails(this.engineSql, pageId, rows); }
+  async updateTimelineDetails(pageId: number, rows: readonly timelineImpl.TimelineDetailRefresh[]): Promise<void> {
+    const write = async (tx: BrainEngine): Promise<void> => {
+      await enforcePrivateTimelinePageOwner(tx, pageId);
+      await timelineImpl.updateTimelineDetails((tx as PGLiteEngine).engineSql, pageId, rows);
+    };
+    return this._pageTransaction ? write(this) : this.transaction(write);
+  }
 
   async mergeOntologyFact(obs: OntologyObservationInput): Promise<OntologyMergeResult> {
     const sourceId = obs.sourceId ?? 'default';
+    await enforcePrivateFactWrite(this, {
+      sourceId,
+      pageSlug: obs.entitySlug,
+      entitySlug: obs.entitySlug,
+      visibility: obs.visibility ?? 'private',
+    });
     const dimension = normalizeDimension(obs.dimension);
     const vh = valueHash(obs.value);
     const conf = obs.confidence ?? 0.7;
     const status = obs.status ?? (isNovelDimension(dimension) ? 'quarantined' : 'active');
-    const visibility = obs.visibility ?? 'private';
+    const visibility = await factsImpl.floorVisibility(this.engineSql, sourceId, obs.visibility ?? 'private', obs.source);
     const validFrom = obs.validFrom ?? null;
     const validUntil = obs.validTo ?? null;
     const factText = `${dimension}: ${obs.value}`;
@@ -2400,6 +2443,12 @@ export class PGLiteEngine implements BrainEngine {
     );
 
     if (current && current.value_hash === vh && !isBackdatedObservation(validFrom, current.valid_from)) {
+      await enforcePrivateFactWrite(this, {
+        sourceId,
+        pageSlug: obs.entitySlug,
+        entitySlug: obs.entitySlug,
+        visibility,
+      });
       // This provenance already observed the value during the current stint.
       const seen = await this.db.query(
         `SELECT 1 FROM facts
@@ -2436,6 +2485,12 @@ export class PGLiteEngine implements BrainEngine {
 
     let supersededId: number | null = null;
     if (current && status === 'active') {
+      await enforcePrivateFactWrite(this, {
+        sourceId,
+        pageSlug: obs.entitySlug,
+        entitySlug: obs.entitySlug,
+        visibility,
+      });
       const forward = validFrom == null || current.valid_from == null
         || new Date(validFrom).getTime() >= new Date(current.valid_from).getTime();
       if (forward) {
@@ -2702,6 +2757,7 @@ export class PGLiteEngine implements BrainEngine {
     input: NewFact,
     ctx: { source_id: string; supersedeId?: number },
   ): Promise<{ id: number; status: FactInsertStatus }> {
+    await enforcePrivateFactWrite(this, { sourceId: ctx.source_id, entitySlug: input.entity_slug, visibility: input.visibility ?? 'private' });
     return factsImpl.insertFact(this.engineSql, undefined, input, ctx);
   }
 
@@ -2714,6 +2770,9 @@ export class PGLiteEngine implements BrainEngine {
     ctx: { source_id: string },
     opts?: { deleteForPageFirst?: { slug: string; excludeSourcePrefixes?: string[]; preserveExpiredLegacy?: boolean } },
   ): Promise<{ inserted: number; ids: number[]; warnings: string[]; deleted: number }> {
+    for (const row of rows) {
+      await enforcePrivateFactWrite(this, { sourceId: ctx.source_id, pageSlug: row.source_markdown_slug, entitySlug: row.entity_slug, visibility: row.visibility ?? 'private' });
+    }
     return factsImpl.insertFacts(this.engineSql, undefined, rows, ctx, opts);
   }
 
@@ -2969,7 +3028,9 @@ export class PGLiteEngine implements BrainEngine {
 
   // Versions
   async createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & VersionHistory): Promise<PageVersion> {
-    return createPageVersion(this, slug, opts?.sourceId ?? 'default', opts?.preimage, opts);
+    const sourceId = opts?.sourceId ?? 'default';
+    await enforcePrivatePageWrite(this, { requestedSourceId: sourceId, slug });
+    return createPageVersion(this, slug, sourceId, opts?.preimage, opts);
   }
 
   async getVersions<B extends boolean = true>(slug: string, opts?: GetVersionsOpts<B>): Promise<PageVersionRows<B>> {
@@ -2981,6 +3042,8 @@ export class PGLiteEngine implements BrainEngine {
     versionId: number,
     opts?: { sourceId?: string },
   ): Promise<void> {
+    const sourceId = opts?.sourceId ?? 'default';
+    await enforcePrivatePageWrite(this, { requestedSourceId: sourceId, slug });
     return pagesImpl.revertToVersion(this.engineSql, slug, versionId, opts);
   }
 

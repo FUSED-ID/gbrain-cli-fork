@@ -48,6 +48,8 @@ import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { isDatetimeInputError, normalizeSlug } from '../utils.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
+import { enforcePrivatePageWrite } from '../private-source-routing.ts';
+import { normalizePageWriteSlugWithConfig, pageWriteSlug } from '../slug-namespace.ts';
 import { guardUnsourcedPutEarly, noteSuppressedSourceFlip } from '../persistence/unsourced-put-fork.ts';
 import {
   assertExplicitSourceLive,
@@ -126,10 +128,14 @@ const get_page: Operation = {
     as_of: AS_OF_PARAM,
   },
   handler: async (ctx, p) => {
-    const rawSlug = p.slug as string;
-    const anchorInfo = typeof rawSlug === 'string' ? inspectSlugLineAnchor(rawSlug) : { kind: 'none' as const };
-    if (p.as_of !== undefined) return anchorInfo.kind === 'none' ? getPageAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, anchorInfo, getPageAsOf);
-    if (p.known_as_of !== undefined) return anchorInfo.kind === 'none' ? getPageKnownAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, anchorInfo, getPageKnownAsOf);
+    const requestedSlug = p.slug as string;
+    const requestedAnchor = typeof requestedSlug === 'string' ? inspectSlugLineAnchor(requestedSlug) : { kind: 'none' as const };
+    if (p.as_of !== undefined) return requestedAnchor.kind === 'none' ? getPageAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, requestedAnchor, getPageAsOf);
+    if (p.known_as_of !== undefined) return requestedAnchor.kind === 'none' ? getPageKnownAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, requestedAnchor, getPageKnownAsOf);
+    // The namespace rewrite (fork) takes the page name without its #line= anchor, so an exempt /_author slug stays exempt.
+    const requestedBase = requestedAnchor.kind === 'none' ? requestedSlug : requestedAnchor.kind === 'anchor' ? requestedAnchor.anchor.baseSlug : requestedAnchor.baseSlug;
+    const rawSlug = typeof requestedSlug === 'string' ? await normalizePageWriteSlugWithConfig(ctx.engine, requestedBase, ctx.logger) + requestedSlug.slice(requestedBase.length) : requestedSlug;
+    const anchorInfo = rawSlug === requestedSlug ? requestedAnchor : inspectSlugLineAnchor(rawSlug);
     const fuzzy = (p.fuzzy as boolean) || false;
     const includeDeleted = (p.include_deleted as boolean) === true;
     const contentOnly = p.content_only === true, includeContent = p.include_content === true, includeTimelineEntries = (p.include_timeline_entries as boolean) === true;
@@ -142,16 +148,23 @@ const get_page: Operation = {
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const resolved = anchorInfo.kind === 'none' ? null : await resolveSlugLineAnchor(ctx, p, rawSlug, anchorInfo, { includeDeleted, excludePrivate, sourceIdParam, sourceOpts });
     const slug = resolved ? resolved.slug : rawSlug;
+    const namespaceResolved = rawSlug !== requestedSlug ? slug : undefined;
     const req = (resolved?.bodyRequest ?? plainReq)!;
     let snapshot: PageSnapshot | null = resolved?.snapshot ?? null;
     let page: Page | null = resolved?.page ?? null;
     const precheckedReadable = resolved?.readable;
     if (!page) {
-      snapshot = await (await import('./get-page-twin.ts')).resolvePreferredPageSnapshot(ctx, slug, { snapshot: await ctx.engine.readPageSnapshot(slug, { includeDeleted, excludePrivate, ...sourceOpts, resolveAlias: true }), sourceIdParam, sourceOpts, includeDeleted, excludePrivate, minTrust: p.min_trust });
+      const readSnapshot: (candidateSlug: string, opts: Parameters<BrainEngine['readPageSnapshot']>[1]) => Promise<PageSnapshot | null> = typeof ctx.engine.readPageSnapshot === 'function'
+        ? ctx.engine.readPageSnapshot.bind(ctx.engine)
+        : async (candidateSlug, opts) => {
+          const legacyPage = await ctx.engine.getPage(candidateSlug, opts);
+          return legacyPage ? { page: legacyPage, tags: [], revision: '', sourceIncarnation: '', withdrawals: [] } : null;
+        };
+      snapshot = await (await import('./get-page-twin.ts')).resolvePreferredPageSnapshot(ctx, slug, { snapshot: await readSnapshot(slug, { includeDeleted, excludePrivate, ...sourceOpts, resolveAlias: true }), sourceIdParam, sourceOpts, includeDeleted, excludePrivate, minTrust: p.min_trust });
       page = snapshot?.page ?? null;
       if (page && excludePrivate && isPrivatePageForCaller(page)) page = null;
     }
-    let resolved_slug: string | undefined = page && page.slug !== slug ? page.slug : undefined;
+    let resolved_slug: string | undefined = namespaceResolved ?? (page && page.slug !== slug ? page.slug : undefined);
 
     if (!page && fuzzy) {
       const fallback = await ctx.engine.transaction(async tx => {
@@ -374,7 +387,8 @@ const put_page: Operation = {
   scope: 'write',
   handler: async (ctx, p) => {
     const { pageMutationSource, submitPageMutation } = await pageMutations();
-    const sourceId = pageMutationSource(ctx, p, 'put_page');
+    const sent = p.slug, sourceId = pageMutationSource(ctx, p, 'put_page');
+    if (typeof sent === 'string') p.slug = await pageWriteSlug(ctx, sent, p.expected_revision === undefined ? undefined : sourceId);
     await guardUnsourcedPutEarly(ctx, sourceId, p); // a real put is checked in admission (after the write authority and a request_id replay)
     if (ctx.dryRun) {
       if (typeof p.slug === 'string') {
@@ -387,7 +401,18 @@ const put_page: Operation = {
     }
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');
-    return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
+    const { preflightPutPagePrivateWrite, removeRoutedDefaultCopy } = await import('./pages-private-preflight.ts');
+    const route = await preflightPutPagePrivateWrite(ctx, sourceId, p);
+    if (route.routedFromSourceId) p.source_id = route.sourceId;
+    // D1 (fork): a routed put lands in route.sourceId, so the post-write notices read that source.
+    const writeSourceId = route.routedFromSourceId ? route.sourceId : sourceId;
+    const result = await submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true })
+      .then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result))
+      .then(funnelPassThrough('save'))
+      .catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error))
+      .then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, writeSourceId, p, await withIgnoredPrivacyLabelNotice(ctx, writeSourceId, p, result))));
+    await removeRoutedDefaultCopy(ctx, [sent, p.slug], route.routedFromSourceId);
+    return result;
   },
   cliHints: { name: 'put', positional: ['slug'], stdin: 'content' },
 };
@@ -450,6 +475,8 @@ const delete_page: Operation = {
   scope: 'write',
   handler: async (ctx, p) => {
     const { pageMutationSource, validateMutationSlug } = await pageMutations();
+    const { ROUTED_DEFAULT_TOMBSTONE_KEY } = await import('../persistence/page-prepare.ts');
+    if (Object.hasOwn(p, ROUTED_DEFAULT_TOMBSTONE_KEY)) delete p[ROUTED_DEFAULT_TOMBSTONE_KEY];
     const sourceId = pageMutationSource(ctx, p, 'delete_page', { rejectNull: true });
     assertPurgeParams(p, ctx.remote);
     if (ctx.dryRun) {
@@ -482,6 +509,8 @@ const restore_page: Operation = {
   handler: async (ctx, p) => {
     const { pageMutationSource, submitPageMutation, validateMutationSlug } = await pageMutations();
     const sourceId = pageMutationSource(ctx, p, 'restore_page');
+    const route = await enforcePrivatePageWrite(ctx.engine, { requestedSourceId: sourceId, slug: p.slug as string });
+    if (ctx.remote && route.routed) throw opError('permission_denied', `private-write routing refused remote restore for '${p.slug}'`, 'Ask the brain host to restore this private routed page through its trusted local CLI.');
     if (ctx.dryRun) {
       if (typeof p.slug === 'string') {
         await validateMutationSlug(ctx, 'restore_page', p.slug, sourceId);
@@ -729,7 +758,8 @@ const capture: Operation = {
   cliHints: { name: 'capture', hidden: true },
   handler: async (ctx, p) => {
     const { pageMutationSource, submitPageMutation } = await pageMutations();
-    const sourceId = pageMutationSource(ctx, p, 'capture');
+    const sent = p.slug, sourceId = pageMutationSource(ctx, p, 'capture');
+    if (typeof sent === 'string') p.slug = await pageWriteSlug(ctx, sent, p.expected_revision === undefined ? undefined : sourceId);
     await guardUnsourcedPutEarly(ctx, sourceId, p, 'capture');
     if (ctx.dryRun) {
       if (typeof p.slug === 'string') {
@@ -741,7 +771,12 @@ const capture: Operation = {
       return { dry_run: true, action: 'capture', slug: p.slug };
     }
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
-    return submitPageMutation(ctx, { operation: 'capture', params: p, unsourcedForkGuard: true, includeDanglingLinks: true });
+    const { preflightCapturePrivateWrite, removeRoutedDefaultCopy } = await import('./pages-private-preflight.ts');
+    const route = await preflightCapturePrivateWrite(ctx, sourceId, p);
+    if (route.routedFromSourceId) p.source_id = route.sourceId;
+    const result = await submitPageMutation(ctx, { operation: 'capture', params: p, unsourcedForkGuard: true, includeDanglingLinks: true });
+    await removeRoutedDefaultCopy(ctx, [sent, p.slug], route.routedFromSourceId);
+    return result;
   },
 };
 

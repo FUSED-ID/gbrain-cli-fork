@@ -16,6 +16,7 @@ import { matchTrustAllowRule, type TrustAllowRule } from '../trust/allow-rules.t
 import { importFromContent, importCodeFile, verifyPageReadable } from '../import-file.ts';
 import { managedFileHistory } from './sync-reasons.ts';
 import type { VersionHistory } from '../page-state/versions.ts';
+import type { PrivateSourceSnapshot } from '../private-source-routing.ts';
 import { screenImportContent, screenNormalized, type ContentRefusal, type ImportScreenResult, type ImportSanityConfig } from '../import-screen.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
@@ -734,7 +735,7 @@ export type SyncPreparedMutation = PreparedMutation & { importProvenance?: SyncI
  * it into its own publication (`foldPassCheckpoint`).
  */
 export async function prepareManagedSyncMutation(unbounded: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock,
-  screening?: { unsaved: true }): Promise<SyncPreparedMutation> {
+  screening?: { unsaved: true; privateSourceSnapshot?: PrivateSourceSnapshot }): Promise<SyncPreparedMutation> {
   const p = row.intent as SyncIntent | null;
   const at: { root?: string; trend?: FenceTrendPrefix } = {};
   // #9646: a stamp's trend range is tallied here, outside its publication (readFenceTrendPrefix).
@@ -793,7 +794,7 @@ async function validateCompanyApproval(tx: BrainEngine, row: WriteRequest, p: Sy
 
 /** #8729: a screen (`screening`) publishes nothing, so the segmented staging its import opened is aborted (unbounded: past the screen's deadline too) as soon as the import hands it over, never left live beside the admitted write's. */
 async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _config: GBrainConfig, clock: ClaimPhaseClock | undefined,
-  screening: { unsaved: true } | undefined, at: { root?: string; trend?: FenceTrendPrefix }): Promise<SyncPreparedMutation> {
+  screening: { unsaved: true; privateSourceSnapshot?: PrivateSourceSnapshot } | undefined, at: { root?: string; trend?: FenceTrendPrefix }): Promise<SyncPreparedMutation> {
   const engine = boundedReads(unbounded, clock, { engineReads: true });
   const p = row.intent as SyncIntent | null;
   if (!p || !['managed_sync_import', 'managed_sync_delete', 'managed_sync_checkpoint'].includes(p.kind)) throw syncPublicationRefusal('invalid_params', 'Unsupported internal sync intent.', row, p,
@@ -979,6 +980,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   enterClaimStep(clock, 'import_content', undefined, 'db');
   // #6188: the import reuses this screen's fence verdict for the same bytes (one fence scan per file at prepare).
   const importOptions = { ...source, noEmbed: true, remote: row.authority.remote, householdOwner: await householdOwnerOf(engine, row.authority, [parsedInput.frontmatter, base?.page.frontmatter]), preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
+    ...(screening?.privateSourceSnapshot ? { privateSourceSnapshot: screening.privateSourceSnapshot } : {}),
     ...(importContent === p.content && screen.status === 'importable' ? { fenceScreen: screen.fences ?? null } : {}),
     filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), sourcePath: p.sourcePath, allowEmptyOverwrite: true, history,
     segmentedOwner: { kind: 'sync' as const, principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: base?.revision ?? null } };
@@ -1027,6 +1029,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // afterCommit follows the import that published: a rename publishes its re-preparation at the new slug.
   let published = ready;
   const preparedImport: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), importProvenance,
+    ...(ready.privateSourceStamp ? { privateSourceStamp: ready.privateSourceStamp } : {}),
     // Tells the #5470 screen the content is unchanged; publication still queues its effects.
     contentUnchanged: ready.noop && !moved && !writeback,
     pageUnchanged: ready.noop && !moved,

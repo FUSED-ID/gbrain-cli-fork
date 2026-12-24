@@ -140,7 +140,8 @@ for (const backend of testBackends()) {
         const kept = (await selectPurgeCandidates(engine, 72, { automatic: true, model: true })).rebuild;
         expect(kept.kept).toEqual([{ ...held[0]!, reason: 'stated', kinds: ['tags'] }]);
         expect(rebuildNote(kept)).toContain(`default/${CONCEPT}: stays hidden, it carries what a person or an agent stated (tags)`);
-        const phase = (await runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default' })).phases.find(p => p.phase === 'purge')!;
+        // DEC-5: a purge cycle needs explicit consent before the preview can run.
+        const phase = (await runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default', purgeConsent: { olderThanHours: 72 } })).phases.find(p => p.phase === 'purge')!;
         expect(phase.details).toMatchObject({ purged_pages_kept_for_rebuild: held, kept_hidden: kept.kept });
         expect(phase.summary).toContain('1 concept(s) hidden by an input purge kept for the next concept synthesis (1 of them stay hidden');
         expect(await state(engine)).toMatchObject({ live: false, marks: 1 });

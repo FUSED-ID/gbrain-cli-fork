@@ -6,6 +6,7 @@ import {
   RECOVERY_VERSION, type FrontmatterRecovery, type RecoveryKind,
 } from './frontmatter-recovery.ts';
 import { findLineOutsideFencedCode } from './fence-scan.ts';
+import { frontmatterStrings } from './frontmatter-strings.ts';
 import { tagLengthHold } from './tag-limit.ts';
 
 export {
@@ -89,6 +90,7 @@ export interface ParsedMarkdown {
   /** Pack rule matched for this path and type; not yet stored in frontmatter. */
   inferredSubtype?: { type: string; name: string };
   title: string;
+  titleValues?: string[]; // the items of a list title, which `title` holds joined
   tags: string[];
   /** Present iff opts.validate. Empty array means no errors. */
   errors?: ParseValidationError[];
@@ -475,7 +477,7 @@ export function parsedMarkdownFields(head: ParsedMarkdownHead, bodyTitle: () => 
     type,
     typeExplicit: explicitType !== '',
     ...(inferred?.subtype && type === inferred.type ? { inferredSubtype: { type, name: inferred.subtype } } : {}),
-    title,
+    title, ...(Array.isArray(frontmatter.title) ? { titleValues: frontmatterStrings(frontmatter.title) } : {}),
     tags,
   };
   if (opts?.validate) {

@@ -152,7 +152,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
   afterEach(() => { policySeams.afterInstall = undefined; });
   const strict = (run: (brain: ManagedBrain) => Promise<void>, ignored = '') => managedBrain(async brain => {
-    await brain.engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+    // DEC-2: the folder-rule assertions isolate the DEC-28 page floor from the source floor.
+    await brain.engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git","federated":true}'::jsonb WHERE id='default'`);
     await run(brain);
   }, { databaseUrl, setup: gitRepo(ignored) });
   const rules = (engine: BrainEngine, list: FolderRule[], approved = false) => proposeRevision(engine, 'default', list, { origin: 'cli', store: 'database', approved });
@@ -191,7 +192,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
       const wouldRead = folderRulesAllow(entity, nested, identityFor(member, groups[member]!));
       const probe = await as(who, 'get_page', { slug: 'partners/alice-example/deals/probe' });
       expect(!probe.isError).toBe(wouldRead);
-      expect(await reads(as, who, holding, claim)).toEqual({ page: wouldRead, fact: wouldRead });
+      // DEC-28: folder-held facts remain private even when the holding page is readable.
+      expect(await reads(as, who, holding, claim)).toEqual({ page: wouldRead, fact: false });
     }
     // alice satisfies all three, bob two of three, carol only the outermost.
     expect([true, false, false]).toEqual(['alice-example', 'bob-example', 'carol-example'].map(m => folderRulesAllow(entity, nested, identityFor(m, groups[m]!))));
@@ -210,7 +212,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
     for (const who of ['alice', 'bob', 'carol']) {
       const wouldRead = who === 'alice';
       expect(!(await as(who, 'get_page', { slug: 'clients/acme-example/probe' })).isError).toBe(wouldRead);
-      expect(await reads(as, who, 'clients/acme-example/memory/unattributed', pending)).toEqual({ page: wouldRead, fact: wouldRead });
+      // DEC-28: the folder page floor keeps the fact private after the rule resumes.
+      expect(await reads(as, who, 'clients/acme-example/memory/unattributed', pending)).toEqual({ page: wouldRead, fact: false });
     }
   }), 300_000);
 
@@ -234,7 +237,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
     }
     const alice = await as('alice', 'find_pages', { pattern: 'partners/**' });
     expect(alice.text).toContain(FOLDER_HOLD);
-    expect((await reads(as, 'alice', FOLDER_HOLD, claim)).fact).toBe(true);
+    // DEC-28: a readable folder holding page does not widen its held fact.
+    expect((await reads(as, 'alice', FOLDER_HOLD, claim)).fact).toBe(false);
   }), 300_000);
 
   test('a raw-only rule (covers_derived false) still hides the held facts on its folder\'s page, as the entity\'s own page would', () => strict(async ({ engine, ctx }) => {
@@ -248,7 +252,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
         expect((await as(who, op, params as Record<string, unknown>)).text).not.toContain(claim);
       }
     }
-    expect(await reads(as, 'alice', FOLDER_HOLD, claim)).toEqual({ page: true, fact: true });
+    // DEC-28: the raw-only folder rule also keeps its held fact private.
+    expect(await reads(as, 'alice', FOLDER_HOLD, claim)).toEqual({ page: true, fact: false });
   }), 300_000);
 
   test('a rule applied without the CLI edit keeps a shared held fact row from non-readers until the move; resume moves it', () => strict(async ({ engine, ctx }) => {
@@ -392,8 +397,10 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
     }
     await setOwnerReadsRestricted(engine, true, { remote: false });
     __resetPrivateVisibilityCacheForTests();
+    // DEC-28: the restricted owner read remains the approved folder exception.
     expect(await reads(as, 'carol', holding, claim)).toEqual({ page: true, fact: true });
-    expect(await reads(as, 'alice', holding, claim)).toEqual({ page: true, fact: true });
+    // DEC-28: the named folder reader remains below the owner-only exception.
+    expect(await reads(as, 'alice', holding, claim)).toEqual({ page: true, fact: false });
     // Git history is never rewritten: the shared page's earlier commit still holds the row.
     expect(git(root, 'log', '-p', '--format=%H', '--', `${HOLD}.md`)).toContain(claim);
     // A second apply finds nothing to move and edits nothing.
@@ -493,7 +500,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
       expect(sharedPage.text).not.toContain(claim);
       expect(sharedPage.text).not.toContain('clients/acme-example');
     }
-    expect(await reads(as, 'alice', holding, claim)).toEqual({ page: true, fact: true });
+    // DEC-28: exact folder rules keep the held fact private until it moves to the entity page.
+    expect(await reads(as, 'alice', holding, claim)).toEqual({ page: true, fact: false });
     expect((await rebuild(root, databaseUrl, [claim, kept]))).toEqual({ [claim]: [{ entity_slug: entity, source_markdown_slug: holding }],
       [kept]: [{ entity_slug: 'notes/garden-plan', source_markdown_slug: HOLD }] });
   }), 300_000);
@@ -702,7 +710,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
     expect(await remember(ctx, kept, 'partners/alice-example/old-notes')).toMatchObject({ page: FOLDER_HOLD });
     await settleManagedGitEffects(engine);
     __resetPrivateVisibilityCacheForTests();
-    expect(await versionsText(as, 'bob', FOLDER_HOLD)).toContain(claim);
+    // DEC-28: the folder page's saved versions do not expose the private held fact to a remote reader.
+    expect(await versionsText(as, 'bob', FOLDER_HOLD)).not.toContain(claim);
     const exact = ['add', '--slug', ENTITY, '--readers', 'alice-example', '--source', 'default'];
     const preview = await cli(engine, ['rule', ...exact, '--json']);
     const [fact] = await factRows(engine, claim);
@@ -719,7 +728,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
     expect(await factRows(engine, kept)).toMatchObject([{ source_markdown_slug: FOLDER_HOLD }]);
     expect((await engine.getPage(FOLDER_HOLD, { sourceId: 'default' }))?.compiled_truth).toContain(kept);
     expect((await as('bob', 'get_page', { slug: ENTITY })).isError).toBe(true);
-    expect(await reads(as, 'alice', ENTITY, claim)).toEqual({ page: true, fact: true });
+    // DEC-28: the synced entity page keeps the held fact private.
+    expect(await reads(as, 'alice', ENTITY, claim)).toEqual({ page: true, fact: false });
   }), 300_000);
 
   test('the preview lists every held row the apply moves, says why one moves only because its page exists, and counts what the receipts record', () => strict(async ({ engine, ctx }) => {
@@ -757,7 +767,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
     await settleManagedGitEffects(engine);
     expect(await moveRuledSharedHeld(engine, 'default')).toBeNull();
     __resetPrivateVisibilityCacheForTests();
-    expect(await reads(as, 'bob', FOLDER_HOLD, claim)).toEqual({ page: true, fact: true });
+    // DEC-28: a synced folder holding page remains private at the fact layer.
+    expect(await reads(as, 'bob', FOLDER_HOLD, claim)).toEqual({ page: true, fact: false });
     policy([rule('partners', 'partners/', ['alice-example', 'bob-example']), rule('deal', ENTITY, ['alice-example'])]);
     await sync();
     await settleManagedGitEffects(engine);
@@ -765,7 +776,8 @@ for (const backend of testBackends()) describe(`[${backend}] the folder-rule hol
     expect((await as('bob', 'get_page', { slug: FOLDER_HOLD })).text).not.toContain(claim);
     expect((await as('bob', 'search', { query: claim, match: 'keyword', fields: 'full', limit: 20 })).text).not.toContain(claim);
     expect((await as('bob', 'recall', { query: 'synced side letter' })).text).not.toContain(claim);
-    expect(await reads(as, 'alice', ENTITY, claim)).toEqual({ page: true, fact: true });
+    // DEC-28: the synced entity page keeps the held fact private.
+    expect(await reads(as, 'alice', ENTITY, claim)).toEqual({ page: true, fact: false });
     expect(await moveRuledSharedHeld(engine, 'default')).toBeNull();
   }), 300_000);
 

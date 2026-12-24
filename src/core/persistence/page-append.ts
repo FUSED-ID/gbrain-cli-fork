@@ -55,7 +55,8 @@ import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } f
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { remoteLinkHint } from './page-advisories.ts';
-import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
+import { refusePrivateRoute } from '../import-private-route.ts';
+import { applySegmentedBody, enforcePrivateSegmentedWrite, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { StreamedFileContent } from './large-file.ts';
 import { pageDatabaseOnlyPublication, pageFix, pageRefusal, preparePageMutation, prepareFileTarget, snapshotLedger } from './page-prepare.ts';
 import { submitPageMutation } from './page-mutations.ts';
@@ -358,6 +359,8 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
   if (!page) return null;
   const built = await request.replacements(page);
   if (!built) return null;
+  // A splice changes the body only, so the page it leaves has the stored names.
+  await refusePrivateRoute(engine, row.source_id, row.slug, { entityType: stored.page.type, entityName: stored.page.title, frontmatter: stored.page.frontmatter });
   const policy = await readPageBodyPolicy(engine);
   const bodyBytes = built.replacements.reduce((n, r) => n + r.bytes.length - (r.end - r.start), page.bodyBytes);
   if (bodyBytes > policy.maxBytes && bodyBytes > page.bodyBytes) {
@@ -387,6 +390,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
     return { observedRevision: stored.revision, file, ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
       validate: async tx => { assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); },
       apply: async tx => {
+        await enforcePrivateSegmentedWrite(tx, row.source_id, row.slug, stored.page);
         await tx.createVersion(row.slug, source);
         applied = await applySegmentedBody(tx, { slug: row.slug, sourceId: row.source_id, pageId, prepared, promotion: false, retireMaxRows: flipRetireMaxRows,
           meta: { title: stored.page.title, type: stored.page.type, frontmatter: frontmatter as never, page_kind: page.pageKind as never,

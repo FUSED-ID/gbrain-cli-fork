@@ -49,6 +49,7 @@ import { sanitizeText } from '../batch-rows.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
+import { resolveSourceVisibility, tightenToStoredPage, type FactVisibility } from './visibility.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { guestSourceSkip, isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
@@ -219,6 +220,21 @@ export function computeFactsPolicyHash(opts: {
     originKind: normalizeFactsOriginKind(opts.originKind),
   });
   return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 32);
+}
+
+/**
+ * The one visibility a page's facts policy hash is computed from: the requested value, else the source policy, else the
+ * brain default, then the source floor and the stored page's floor (its privacy and any folder rule). The publication
+ * (effect-journal.ts), the reconcile below and the facts-absorb handler all call this, and runFactsBackstop applies the
+ * same steps, so a hash stamped by one matches the next.
+ */
+export async function flooredFactsVisibility(
+  engine: BrainEngine,
+  sourceId: string,
+  requested: unknown,
+  page: { slug: string; type?: string | null; frontmatter?: unknown },
+): Promise<FactVisibility> {
+  return tightenToStoredPage(engine, sourceId, await resolveSourceVisibility(engine, sourceId, requested), page);
 }
 
 const DERIVED_COVERAGE_TABLES = ['page_extraction_state', 'guest_sources', 'guest_marks'] as const;
@@ -912,9 +928,7 @@ export async function reconcileDueFactsPages(
 
   const managed = await readManagedMode(engine);
   const { MinionQueue } = await import('../minions/queue.ts');
-  const { resolveDefaultVisibility } = await import('./visibility.ts');
   const queue = new MinionQueue(engine);
-  const defaultVisibility = await resolveDefaultVisibility(engine);
 
   for (const row of due) {
     if (opts.shouldStop?.()) break;
@@ -962,7 +976,7 @@ export async function reconcileDueFactsPages(
       await clearTerminalReconcileIdempotencyKeySql(engine, reconcileKey);
 
       const originKind = normalizeFactsOriginKind(row.write_policy?.origin_kind);
-      const visibility = row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility);
+      const visibility = await flooredFactsVisibility(engine, row.source_id, row.write_policy?.visibility, snap.page);
       const notabilityFilter = row.write_policy?.notability_filter ?? 'all';
       await queue.add(
         'facts-absorb',

@@ -6,6 +6,7 @@ import { pipelined } from '../page-state/transactions.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence } from '../takes-fence.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
+import { floorFactRows } from '../engine-sql/facts.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { LINK_EXTRACTOR_VERSION_TS, parseTimelineEntries } from '../link-extraction.ts';
 import { eachStoredTimelineRow, extractTimelineFromContent, hasExtractorDetail, supersededTimelineReadings, TimelineKeySet,
@@ -33,6 +34,7 @@ import { openedFactRowSql } from './context.ts';
 import { fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
+import { enforcePrivatePageWrite } from '../private-source-routing.ts';
 
 const FENCE_PAIRS=[{begin:FACTS_FENCE_BEGIN,end:FACTS_FENCE_END},{begin:TAKES_FENCE_BEGIN,end:TAKES_FENCE_END}];
 
@@ -616,6 +618,9 @@ export async function reprojectTimelineRow(tx: BrainEngine, pageId: number, body
   row: { date: string; source: string | null; summary: string }): Promise<boolean> {
   const entry = canonicalTimeline(body, slug).get(timelineKey({ ...row, date: String(row.date) }));
   if (!entry) return false;
+  const [page] = await tx.executeRaw<{ source_id: string; slug: string }>('SELECT source_id, slug FROM pages WHERE id=$1', [pageId]);
+  if (!page) return false;
+  await enforcePrivatePageWrite(tx, { requestedSourceId: page.source_id, slug: page.slug });
   await insertCanonicalTimeline(tx, pageId, [entry]);
   return true;
 }
@@ -669,7 +674,12 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
   // #7247: a fence row without a valid_from takes the page's stated date, as extract_facts does, never the import time.
   const factDate = pageFactDate({ slug, frontmatter: page.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
-  const { factRows, takes, quoted, sections, untilCells } = compileCanonicalProjections(page, slug, sourceId, factDate);
+  const compiled = compileCanonicalProjections(page, slug, sourceId, factDate);
+  const { takes, quoted, sections, untilCells } = compiled;
+  // The stored fact rows carry the floored visibility (the P4 insert chokepoint), so the match keys below use it too.
+  const factRows = await floorFactRows(engine, sourceId, slug, compiled.factRows);
+  // Private cannot widen. The publication insert may skip its own floor read only when every row is already private.
+  const factRowsAlreadyPrivate = factRows.every(row => row.visibility === 'private');
   // #6259: a page the content-quality gate hid as junk projects no facts or takes. Rows projected before it
   // was quarantined are left as they are (hiding them would need a new row state); only new projection stops.
   const projectFences = !isQuarantined(page.frontmatter);
@@ -719,6 +729,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   return async (tx, pageId) => {
     const id = pageId ?? (await tx.readPageSnapshot(slug, { sourceId }))?.page.id;
     if (id == null) return { timelineRowsRemoved: null };
+    if (timeline.size || deletionRows.length || refreshRows.length) await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug });
     // #5969: only rows this statement actually deleted count; a row changed since preparation is left alone and uncounted.
     const removedDates: string[] = [];
     // W1 #6783 §12 (a): a timeline row or take more trusted than the writer is never deleted, replaced or deactivated by
@@ -841,7 +852,9 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       const guard = factsHeld ? { rows: [] as typeof factRows, finish: async () => [] as string[] } : await step('timeline', () => guardFenceRows(tx, { sourceId, slug, pageId: id, incoming, rows: factRows, cfg: loadWriteGateConfig, kept },
         () => pipelined(tx, factGeneration.retiring ? [expireFacts(factGeneration.retireIds), ...timelineRows] : timelineRows)));
       if (factsHeld) await step('timeline', () => pipelined(tx, timelineRows));
-      if (guard.rows.length) await step('facts', () => tx.insertFacts(guard.rows, { source_id: sourceId })); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction
+      if (guard.rows.length) await step('facts', () => tx.insertFacts(guard.rows, { source_id: sourceId }, factRowsAlreadyPrivate
+        ? { skipFloor: true } as NonNullable<Parameters<BrainEngine['insertFacts']>[2]>
+        : undefined)); // gbrain-allow-direct-insert: canonical fence projection shares the journal publication transaction
       const contested = await step('fact_trust', () => guard.finish(tx));
       // W1 #6783 §12 (b): a fence row's field rewrite can lower a more trusted fact (the tier trigger); what was derived from it follows.
       const above = factRows.length ? await factsAboveWriter(tx, sourceId, slug) : [];

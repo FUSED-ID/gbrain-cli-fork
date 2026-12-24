@@ -37,6 +37,7 @@
  * FactsBackstopCtx (whose `source` union is pipeline-internal).
  */
 
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from '../persistence/protected-binder-pages.ts';
 import type { BrainEngine, FactInsertStatus, NewFact } from '../engine.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
@@ -109,13 +110,14 @@ export async function writeSingleFact(
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
   const { refuseRuleFactTarget } = await import('../rules/admission.ts');
   const { decideSingleFact } = await import('./single-prepare.ts');
+  const { resolveSourceVisibility } = await import('./visibility.ts');
   const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
   const { writeFactsToFence, lookupSourceLocalPath } = await import('./fence-write.ts');
   const { isAvailable, embedOne, getEmbeddingModel } = await import('../ai/gateway.ts');
 
   const factText = input.fact.trim();
   const kind = input.kind ?? 'fact';
-  const visibility = input.visibility ?? 'private';
+  const visibility = await resolveSourceVisibility(engine, sourceId, input.visibility ?? 'private');
   const validUntil = input.validUntil ?? null;
   // #4755: normalize null-like entity refs to ABSENT before resolution so
   // the `resolved?.slug ?? entityRef` fallback can never adopt "null" as a
@@ -136,6 +138,10 @@ export async function writeSingleFact(
   // #4108: provenance for the fence writer's stub guard. Null when the
   // resolver returned nothing (fail-closed — no live page was verified).
   const resolutionSource = resolved?.source ?? null;
+  // LGV ruling 2026-11-24: no fact rows for a protected Binder page, fenced or DB-only.
+  if (resolvedSlug !== null && isProtectedBinderPage(resolvedSlug)) {
+    throw Object.assign(new Error(`${resolvedSlug} is a protected Binder page; the fact was not written.`), { code: PROTECTED_BINDER_SKIP });
+  }
 
   const { isFactWithdrawn } = await import('./withdrawal.ts');
   if (await isFactWithdrawn(engine, sourceId, visibility, factText, resolvedSlug)) {

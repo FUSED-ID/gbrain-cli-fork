@@ -1948,6 +1948,7 @@
         "openPageEmbeddingHold",
         "openWakeWatch",
         "ownRawRead",
+        "ownerGuardBoundedRead",
         "ownerOnlyMarkTriggers",
         "ownsSchemaTables",
         "pageAwaitsRederive",

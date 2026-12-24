@@ -1741,6 +1741,26 @@ export function queryBasenameIndex(idx: Map<string, string[]>, name: string): st
   return hit ? [...hit].sort(basenameSort) : [];
 }
 
+/** `exact`: the given slug or a dir-hint slug; `named`: that, or the title or an alias (false for a first-name prefix hit). */
+type AttendanceRow = { slug: string; exact?: boolean; in_hint?: boolean; named?: boolean; by_email?: boolean; has_email?: boolean };
+
+/**
+ * Choose the attendance target from the strict lookup rows. One row resolves.
+ * With more rows, a display name whose dir-hint slug exists exactly once wins
+ * only when every rival is a `/_author` page outside every dir hint (a title
+ * twin of the canonical person). Any other rival keeps the name ambiguous: a
+ * second exact slug, a page under the hint, a real person elsewhere such as
+ * contacts/ or companies/, a first-name prefix hit, or a slug-path value that another page claims.
+ */
+function pickAttendanceMatch(rows: ReadonlyArray<AttendanceRow>, isSlugPath: boolean): AttendanceRow | null {
+  if (rows.length === 1) return rows[0];
+  if (isSlugPath) return null;
+  const exact = rows.filter(row => row.exact);
+  if (exact.length !== 1) return null;
+  const rivals = rows.filter(row => !row.exact);
+  return rivals.every(row => row.named !== false && !row.in_hint && row.slug.endsWith('/_author')) ? exact[0] : null;
+}
+
 /**
  * Create a resolver scoped to a single extract run or single put_page call.
  *
@@ -1851,18 +1871,23 @@ export function makeResolver(
       const emailMatchSql = `($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4)))`;
       const exactSql = `(slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('aliases')}) al WHERE lower(al)=lower($3) OR ${foldSql('al')}=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6)))))`;
       const hasEmailSql = `(EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE trim(em) LIKE '%@%'))`;
-      const matches = await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>(`SELECT slug,
-        ${emailMatchSql} AS by_email, ${exactSql} AS exact, ${hasEmailSql} AS has_email
+      const inHintSql = `EXISTS (SELECT 1 FROM unnest($7::text[]) hint WHERE starts_with(slug, hint || '/'))`;
+      // Rows sort so any rival that blocks the tie-break comes before out-of-hint `/_author` twins, and LIMIT 4 cannot hide it.
+      // Scope is source_id=$1, so no other source can answer (P7).
+      const matches = await engine.executeRaw<AttendanceRow>(`SELECT slug,
+        ${emailMatchSql} AS by_email, ${exactSql} AS named, ${hasEmailSql} AS has_email,
+        slug=ANY($2::text[]) AS exact, ${inHintSql} AS in_hint
         FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
           AND (${exactSql} OR ${emailMatchSql} OR ($5::text <> '' AND ${foldSql('title')} LIKE $5 ESCAPE '\\'))
-        ORDER BY by_email DESC, exact DESC, slug ASC
+        ORDER BY by_email DESC, exact DESC, CASE WHEN right(slug, 8) = '/_author' AND NOT ${inHintSql} AND ${exactSql} THEN 1 ELSE 0 END, slug ASC
         LIMIT 4`,
-      [sourceId, slugs, lookupName, email, firstPrefix, foldedName]);
+      [sourceId, slugs, lookupName, email, firstPrefix, foldedName, hints]);
       const emailHits = matches.filter(r => r.by_email === true);
+      const picked = emailHits.length === 0 && lookupName ? pickAttendanceMatch(matches, lookupName.includes('/')) : null;
       let resolved: string | null = null;
       if (emailHits.length === 1) resolved = emailHits[0].slug;
-      else if (emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
+      else if (picked && picked.named !== false && (!email || picked.has_email !== true)) resolved = picked.slug;
       if (attendanceCache.size >= attendanceCacheLimit) attendanceCache.clear();
       attendanceCache.set(cacheKey, resolved);
       return resolved;

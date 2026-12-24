@@ -480,6 +480,7 @@ for (const backend of testBackends()) {
       await engine.setConfig('facts.default_visibility', 'world');
       await engine.setConfig('conversation_parser.llm_fallback_enabled', 'false');
       sourceId = await newSource(engine);
+      await engine.executeRaw(`UPDATE sources SET config = COALESCE(config,'{}'::jsonb) || '{"federated":true}'::jsonb WHERE id=$1`, [sourceId]); // its world facts stay world: the fork's floor stores an unfederated source's facts private
 
       await putPage(engine, sourceId, 'people/alice-example', page('person', 'Alice Example', 'Engineer.'));
       await putPage(engine, sourceId, 'people/erin-private', page('person', 'Erin Private', 'Private profile.', 'visibility: private\n'));

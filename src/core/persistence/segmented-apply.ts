@@ -36,6 +36,7 @@ import { segmentedPageSearchable } from './searchable.ts';
 import { stableJson } from './digest.ts';
 import { pageBodyOverCeilingError } from '../page-body/page-shape.ts';
 import { assertOriginUnclaimed } from './origin-guard.ts';
+import { enforcePrivatePageWrite } from '../private-source-routing.ts';
 import { OperationError } from '../ops/contract.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from '../page-state/types.ts';
 
@@ -159,6 +160,11 @@ export async function sealSegmentedPage(tx: Pick<BrainEngine, 'sealSegmentedPage
   await tx.sealSegmentedPage(pageId, timelineLead === undefined ? undefined : { timelineLead });
 }
 
+/** putPage's private routing guard for a segmented body, which is stored without putPage. The writes that bring new text call it; a repair or redaction of the stored text does not. */
+export async function enforcePrivateSegmentedWrite(tx: BrainEngine, sourceId: string, slug: string, meta: Pick<SegmentedPageMeta, 'type' | 'title'> & { frontmatter?: unknown }): Promise<void> {
+  await enforcePrivatePageWrite(tx, { requestedSourceId: sourceId, slug, entityType: meta.type, entityName: meta.title, frontmatter: meta.frontmatter });
+}
+
 /** The segmented branch of a page write's apply, inside the publication transaction. */
 export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyInput): Promise<SegmentedApplied> {
   const { prepared } = input;
@@ -260,6 +266,7 @@ export async function stageSegmentedImport(engine: BrainEngine, input: { slug: s
     declaredBytes: Buffer.byteLength(compiled_truth, 'utf-8') + Buffer.byteLength(timeline, 'utf-8'), owner, chunking: input.chunking });
   const staged: SegmentedImport = { prepared, stagedFrom, applied: null,
     apply: async (tx, meta, contextual) => {
+      await enforcePrivateSegmentedWrite(tx, input.sourceId, input.slug, meta);
       staged.applied = await applySegmentedBody(tx, { slug: input.slug, sourceId: input.sourceId, pageId: live?.id ?? null, prepared, meta,
         promotion: live?.storage === 'inline', retireMaxRows: input.policy.flipRetireMaxRows });
       await tx.updatePageContextualRetrievalState(input.slug, input.sourceId, contextual.mode, contextual.corpusGeneration);

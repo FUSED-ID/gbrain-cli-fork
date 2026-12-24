@@ -128,6 +128,10 @@ for (const backend of testBackends()) describe('[' + backend + '] label-only ope
       + '<!--- gbrain:facts:begin -->' + NL + NL + header + '| 1 | Alice Example works at acme-example. | fact | 1.0 | ' + visibility + ' | medium | 2026-10-01 |  | test |  |' + NL
       + '<!--- gbrain:facts:end -->' + NL);
     await seed(engine, root, { [slug]: withFacts('world') });
+    // Recreate the legacy mismatch after import. The private page floor protects the stored row on ingest,
+    // while the repair must still tighten an already-world fence row without widening storage.
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => withTrustBackfill(tx, () => tx.executeRaw(
+      "UPDATE facts SET visibility='world' WHERE source_id='default' AND source_markdown_slug=$1 AND expired_at IS NULL", [slug])), TEST_WRITE_ATTRIBUTION));
     const live = "SELECT id, visibility, trust_tier::text AS tier FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL ORDER BY id";
     const [before] = await engine.executeRaw<{ id: number; visibility: string; tier: string }>(live, [slug]);
     expect(before).toMatchObject({ visibility: 'world', tier: 'operator_curated' });

@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { pipelined } from '../page-state/transactions.ts';
+import { heldWorkerSource } from './persistence-claims.ts';
 
 type RawSql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -60,14 +61,14 @@ export interface GroupPublishStore {
   deleteImportCheckpoints(op: string, fingerprints: readonly string[], docs: readonly string[]): Promise<void>;
 }
 
-/** GROUP_KEY_SQL, BACKOFF_ELAPSED('persistence_requests') and RELEASED_DEFERRED('persistence_requests') written out. */
+/** GROUP_KEY_SQL, BACKOFF_ELAPSED('persistence_requests') and RELEASED_DEFERRED('persistence_requests') written out; $5 is the held source (heldWorkerSource) or null, whose rows end the prefix. */
 const FOLLOWER_CANDIDATES_SQL = `WITH next AS (
         SELECT id,sequence,state,CASE WHEN jsonb_typeof(intent->'group')='string' THEN 'sync:'||(intent->>'group')
   WHEN operation='submit_job' AND intent->>'kind'='managed_maintenance_page' AND jsonb_typeof(intent->'maintenance_batch')='string' THEN 'maintenance:'||(intent->>'maintenance_batch')
   WHEN operation='submit_job' AND (intent->>'kind' IN ('managed_atom_page','managed_atom_delete')
     OR intent->>'kind'='managed_generation_activate' AND intent->'key'->>'kind'='atom') AND jsonb_typeof(intent->'activationId')='string' THEN 'generation:'||(intent->>'activationId')
   WHEN operation='put_page' AND intent->>'kind'='managed_file_import' AND jsonb_typeof(intent->'import_batch')='string' THEN 'import:'||(intent->>'import_batch')
-  WHEN operation IN ('put_page','add_timeline_entry') AND NOT (intent ? 'kind') AND jsonb_typeof(intent->'page_batch'->'id')='string' THEN 'batch:'||(intent->'page_batch'->>'id') END AS grp,recovery IS NOT NULL AS recovering,NOT (persistence_requests.next_attempt_at IS NULL OR persistence_requests.next_attempt_at<=now()) AS backoff,transient_interruptions>0 AS charged FROM persistence_requests
+  WHEN operation IN ('put_page','add_timeline_entry') AND NOT (intent ? 'kind') AND jsonb_typeof(intent->'page_batch'->'id')='string' THEN 'batch:'||(intent->'page_batch'->>'id') END AS grp,recovery IS NOT NULL AS recovering,NOT (persistence_requests.next_attempt_at IS NULL OR persistence_requests.next_attempt_at<=now()) AS backoff,transient_interruptions>0 AS charged,($5::text IS NULL OR source_id<>$5::text) AS eligible FROM persistence_requests
         WHERE worktree_id=$1::uuid AND sequence>$2 AND (state IN ('queued','running','recovering') OR recovery IS NOT NULL OR (persistence_requests.state='deferred' AND (persistence_requests.deferred_refresh_id IS NOT NULL OR persistence_requests.deferred_import_from IS NOT NULL)
         AND (persistence_requests.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
           WHERE released.id=persistence_requests.deferred_refresh_id AND released.released_at IS NOT NULL))
@@ -75,7 +76,7 @@ const FOLLOWER_CANDIDATES_SQL = `WITH next AS (
           WHERE imported.id=persistence_requests.source_id AND COALESCE(imported.last_commit,'')<>persistence_requests.deferred_import_from)))) ORDER BY sequence LIMIT $3),
       -- v261: a member still in its transient backoff ends the group's prefix like a non-member, and so does one already
       -- charged a transient interruption: it publishes alone, so a batch that overruns only as a whole is not retried as one.
-      bound AS (SELECT min(sequence) AS sequence FROM next WHERE grp IS DISTINCT FROM $4 OR state<>'queued' OR recovering OR backoff OR charged)
+      bound AS (SELECT min(sequence) AS sequence FROM next WHERE grp IS DISTINCT FROM $4 OR state<>'queued' OR recovering OR backoff OR charged OR NOT eligible)
       SELECT r.id,r.state,CASE WHEN jsonb_typeof(intent->'group')='string' THEN 'sync:'||(intent->>'group')
   WHEN operation='submit_job' AND intent->>'kind'='managed_maintenance_page' AND jsonb_typeof(intent->'maintenance_batch')='string' THEN 'maintenance:'||(intent->>'maintenance_batch')
   WHEN operation='submit_job' AND (intent->>'kind' IN ('managed_atom_page','managed_atom_delete')
@@ -167,7 +168,7 @@ export function sqlGroupPublishStore(exec: RawSql): GroupPublishStore {
   return {
     async claimFollowers(head, group, max, leaseMs, owner) {
       const next = await exec.executeRaw<{ id: string; state: string; grp: string | null; recovering: boolean; claim_phase: unknown }>(FOLLOWER_CANDIDATES_SQL,
-        [head.worktree_id, head.sequence, max, group]);
+        [head.worktree_id, head.sequence, max, group, heldWorkerSource()]);
       const members: string[] = [];
       const previous = new Map<string, unknown>();
       for (const row of next) {

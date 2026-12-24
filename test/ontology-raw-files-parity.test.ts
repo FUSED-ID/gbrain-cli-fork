@@ -120,7 +120,9 @@ for (const kind of backends) {
     beforeAll(async () => {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!, 'instance', 1));
       else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
-      await raw(`INSERT INTO sources (id, name) VALUES ('src-b', 'src-b') ON CONFLICT DO NOTHING`);
+      // DEC-2: ontology world-only parity runs against federated sources.
+      await raw(`INSERT INTO sources (id, name, config) VALUES ('src-b', 'src-b', '{"federated":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`);
+      await raw(`UPDATE sources SET config = config || '{"federated":true}'::jsonb WHERE id='default'`);
       for (const slug of ['people/alice', 'notes/m1', 'notes/m2', 'life/diary/d1', 'notes/gone']) await page(slug);
       await page('notes/priv', undefined, { visibility: 'private' });
       await page('people/alice', 'src-b');
@@ -231,7 +233,8 @@ for (const kind of backends) {
       expect(dims(reads.minConfidence)).toEqual(['affect=happy', 'employer=acme', 'location=NYC', 'role=cto']);
       expect(reads.nanMinConfidence).toEqual([]);
       expect(reads.noVisibility).toEqual([]);
-      expect(dims(reads.worldOnly)).toEqual(['employer=acme']);
+      // DEC-28: the private provenance page keeps its world-labelled fact out of world-only reads.
+      expect(dims(reads.worldOnly)).toEqual([]);
       expect(dims(reads.excludePrivate)).toEqual(['affect=happy', 'location=NYC', 'pet=cat', 'role=cto']);
       expect(dims(reads.excludeDiary)).toEqual(['employer=acme', 'location=NYC', 'pet=cat', 'role=cto']);
       expect(dims(reads.otherSource)).toEqual(['role=chef']);

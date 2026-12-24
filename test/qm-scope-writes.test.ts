@@ -158,7 +158,8 @@ for (const kind of testBackends()) {
       expect(out.structured).toEqual({ status: 'committed', request_id: await memoryWriteRequestId('alice-example', key, 0, SCOPE_A), fact_ids: [expect.any(String)] });
       const rows = await factRows('canaryscopea');
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ source_id: SCOPE_A, visibility: 'world', source_markdown_slug: 'memory/scope' });
+      // DEC-2: qm_scope sources stay private under the P4 floor.
+      expect(rows[0]).toMatchObject({ source_id: SCOPE_A, visibility: 'private', source_markdown_slug: 'memory/scope' });
       expect(String(rows[0]!.source)).toContain('qm:' + ALICE_ID + '; slack:C0SCOPE/p1');
       const [page] = await engine.executeRaw<{ page_readers: string[] | null }>('SELECT page_readers FROM pages WHERE source_id = $1 AND slug = $2', [SCOPE_A, 'memory/scope']);
       expect(page!.page_readers).toBeNull();
@@ -168,7 +169,8 @@ for (const kind of testBackends()) {
       expect(Date.now() - Date.parse(String(created!.page.frontmatter.captured_at))).toBeLessThan(600_000);
       const named = await call(bob, 'memory_recall', { query: 'launch Thursday', source_id: SCOPE_A });
       expect(named.isError).toBe(false);
-      expect(named.text).toContain('canaryscopea');
+      // DEC-2: a private QM scope fact is not readable by a member without a private-facts grant.
+      expect(named.text).not.toContain('canaryscopea');
       for (const as of [alice, bob, { token: 'personal', actor: ALICE_ID }]) {
         const person = await call(as, 'memory_recall', { query: 'launch Thursday' });
         expect(person.isError).toBe(false);
@@ -217,7 +219,8 @@ for (const kind of testBackends()) {
       expect(new Set([a, b, own].map(r => r.structured!.request_id)).size).toBe(3);
       const rows = await factRows('canarysamekeyscope');
       expect(rows.map(r => r.source_id + ':' + r.source_markdown_slug + ':' + r.visibility).sort())
-        .toEqual([HOME + ':memory/members/alice-example:private', SCOPE_A + ':memory/scope:world', SCOPE_B + ':memory/scope:world']);
+        // DEC-2: both QM scope copies are private under the source floor.
+        .toEqual([HOME + ':memory/members/alice-example:private', SCOPE_A + ':memory/scope:private', SCOPE_B + ':memory/scope:private']);
     }, 60_000);
 
     test('publication re-checks attest_sources: a stored scope write is refused once the operator drops the source', async () => {
@@ -537,7 +540,8 @@ describe('scope writes (pglite, repo-backed)', () => {
       expect(git(scopeRoot, 'status', '--porcelain', '--', 'memory').trim()).toBe('');
       expect(existsSync(join(root, 'memory/scope.md'))).toBe(false);
       const [row] = await engine.executeRaw<{ source_id: string; visibility: string }>("SELECT source_id, visibility FROM facts WHERE fact LIKE '%canaryreposcope%'");
-      expect(row).toEqual({ source_id: 'scope-repo', visibility: 'world' });
+      // DEC-2: repository-backed QM scope sources remain private under the P4 floor.
+      expect(row).toEqual({ source_id: 'scope-repo', visibility: 'private' });
     } finally { __setEmbedTransportForTests(null); resetGateway(); }
   }, { setup: async ({ engine, root }) => {
     const scopeRoot = join(dirname(root), 'scope');

@@ -5,9 +5,11 @@ import { basename, extname, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { importFromContent, type ImportResult } from '../core/import-file.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
+import { preflightPutPagePrivateWrite } from '../core/ops/pages-private-preflight.ts';
 import { reservedSkillPathRefusal } from '../core/persistence/import-prepare.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { submitPageMutation } from '../core/persistence/page-mutations.ts';
+import { routedDefaultTombstoneParams } from '../core/persistence/page-prepare.ts';
 import { slugifyPath } from '../core/sync.ts';
 import { validateSlug } from '../core/utils.ts';
 import {
@@ -17,6 +19,7 @@ import {
   parseZipMaxRatioConfig,
   readOptionalEngineConfig,
   type ConversionBudgetLimits,
+  type SerializedConvertedDocument,
 } from '../core/converters/index.ts';
 
 export const CONVERTIBLE_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -130,6 +133,50 @@ export interface AdmitConvertedDocumentOptions {
   readonly logger?: OperationContext['logger'];
 }
 
+interface StoredDocumentPage { live: boolean; revision: string | null; unchanged: boolean }
+
+/** The page at the document's slug in one source; refuses when a live page there does not come from this document. */
+async function readStoredDocumentPage(
+  engine: BrainEngine,
+  slug: string,
+  sourceId: string,
+  serialized: SerializedConvertedDocument,
+  expectedOriginId: string,
+): Promise<StoredDocumentPage> {
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  const existing = snapshot?.page ?? (await engine.getPage(slug, { sourceId, includeDeleted: true }));
+  const revision: string | null = snapshot?.revision ?? existing?.knowledge_revision ?? null;
+  if (!existing || existing.deleted_at) return { live: false, revision, unchanged: false };
+
+  const fm = (existing.frontmatter ?? {}) as Record<string, unknown>;
+  const existingConvertedFrom = typeof fm.converted_from === 'string' && fm.converted_from.length > 0 ? fm.converted_from : null;
+  const existingOriginalFilename = typeof fm.original_filename === 'string' && fm.original_filename.length > 0 ? fm.original_filename : null;
+  const existingOriginId = typeof fm.original_origin_id === 'string' && fm.original_origin_id.length > 0 ? fm.original_origin_id : null;
+  const existingOriginalSha = typeof fm.original_sha256 === 'string' ? fm.original_sha256 : null;
+
+  const ownedBySameDocument =
+    existingConvertedFrom !== null &&
+    existingOriginalFilename !== null &&
+    existingOriginalFilename === serialized.originalFilename &&
+    existingOriginId !== null &&
+    existingOriginId === expectedOriginId;
+
+  if (!ownedBySameDocument) {
+    throw opError(
+      'slug_conflict',
+      `Refusing to overwrite unrelated existing page "${slug}" when importing "${serialized.originalFilename}".`,
+      'Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing.',
+      { reason: 'unrelated_page_exists' },
+    );
+  }
+
+  return {
+    live: true,
+    revision,
+    unchanged: existingOriginalSha === serialized.originalSha256 && existing.content_hash === serialized.serializedSha256,
+  };
+}
+
 export async function admitConvertedDocumentFile(
   engine: BrainEngine,
   filePath: string,
@@ -166,44 +213,6 @@ export async function admitConvertedDocumentFile(
 
   const targetSlug = deriveConvertedDocumentSlug(relativePath, opts.slug);
 
-  const snapshot = await engine.readPageSnapshot(targetSlug, { sourceId: sid, includeDeleted: true });
-  const existing = snapshot?.page ?? (await engine.getPage(targetSlug, { sourceId: sid, includeDeleted: true }));
-
-  const observedRevision: string | null = snapshot?.revision ?? existing?.knowledge_revision ?? null;
-  let expectedRevision: string | undefined;
-  if (existing && !existing.deleted_at) {
-    const fm = (existing.frontmatter ?? {}) as Record<string, unknown>;
-    const existingConvertedFrom = typeof fm.converted_from === 'string' && fm.converted_from.length > 0 ? fm.converted_from : null;
-    const existingOriginalFilename = typeof fm.original_filename === 'string' && fm.original_filename.length > 0 ? fm.original_filename : null;
-    const existingOriginId = typeof fm.original_origin_id === 'string' && fm.original_origin_id.length > 0 ? fm.original_origin_id : null;
-    const existingOriginalSha = typeof fm.original_sha256 === 'string' ? fm.original_sha256 : null;
-
-    const ownedBySameDocument =
-      existingConvertedFrom !== null &&
-      existingOriginalFilename !== null &&
-      existingOriginalFilename === serialized.originalFilename &&
-      existingOriginId !== null &&
-      existingOriginId === expectedOriginId;
-
-    if (!ownedBySameDocument) {
-      throw opError(
-        'slug_conflict',
-        `Refusing to overwrite unrelated existing page "${targetSlug}" when importing "${serialized.originalFilename}".`,
-        'Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing.',
-        { reason: 'unrelated_page_exists' },
-      );
-    }
-
-    if (
-      existingOriginalSha === serialized.originalSha256 &&
-      existing.content_hash === serialized.serializedSha256
-    ) {
-      return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
-    }
-
-    expectedRevision = observedRevision ?? undefined;
-  }
-
   const managed = await managedPersistenceEnabled(engine);
   if (managed) {
     const ctx: OperationContext = {
@@ -218,6 +227,14 @@ export async function admitConvertedDocumentFile(
         error: (msg: string) => process.stderr.write(`[import-document] ERROR: ${msg}\n`),
       },
     };
+    // D1 (fork): this write skips the put_page handler, so it takes that handler's private route here. The route comes
+    // first: ownership is then checked in the source written to, and in the default copy the route moves away from.
+    const route = await preflightPutPagePrivateWrite(ctx, sid, { slug: targetSlug, content: serialized.markdown });
+    const target = await readStoredDocumentPage(engine, targetSlug, route.sourceId, serialized, expectedOriginId);
+    const movedFrom = route.routedFromSourceId
+      ? await readStoredDocumentPage(engine, targetSlug, route.routedFromSourceId, serialized, expectedOriginId)
+      : null;
+    if (target.unchanged && !movedFrom?.live) return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
     const response = await submitPageMutation(ctx, {
       operation: 'put_page',
       params: {
@@ -228,10 +245,17 @@ export async function admitConvertedDocumentFile(
         source_uri: serialized.originalFilename,
         ingested_via: 'import-document',
         ...(opts.noEmbed ? { defer_embedding: true } : {}),
-        ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
+        ...(route.routedFromSourceId ? { source_id: route.sourceId } : {}),
+        ...(target.live && target.revision ? { expected_revision: target.revision } : {}),
         request_id: randomUUID(),
       },
     });
+    if (route.routedFromSourceId && movedFrom?.live) {
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: routedDefaultTombstoneParams(targetSlug, route.routedFromSourceId, String(movedFrom.revision)),
+      });
+    }
     const noop = response.noop === true || response.status === 'unchanged' || response.status === 'skipped';
     return {
       slug: String(response.slug ?? targetSlug),
@@ -241,6 +265,9 @@ export async function admitConvertedDocumentFile(
     };
   }
 
+  const stored = await readStoredDocumentPage(engine, targetSlug, sid, serialized, expectedOriginId);
+  if (stored.unchanged) return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
+
   return importFromContent(engine, targetSlug, serialized.markdown, {
     noEmbed: opts.noEmbed,
     sourceId: opts.sourceId,
@@ -248,7 +275,7 @@ export async function admitConvertedDocumentFile(
     source_uri: serialized.originalFilename,
     ingested_via: 'import-document',
     remote: false,
-    expectedBaseRevision: observedRevision,
+    expectedBaseRevision: stored.revision,
     holdNoncanonicalPrivate: true,
     writeGate: {
       tier: 'external_untrusted',

@@ -13,6 +13,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { loadConfig } from '../../core/config.ts';
 import { startPersistenceConsumer } from '../../core/persistence/service.ts';
 import { describeLanePolicy, resolveLanePolicy } from '../../core/minions/lanes.ts';
+import { parseWorkerOnlyNames } from '../jobs-worker-flags.ts';
 import { drainWakesUntilIdle } from '../../core/wakeshift/drain.ts';
 
 export async function maybeRunWorkerStartupRecovery(
@@ -54,9 +55,20 @@ export async function runJobsWork({ args, engine, queue }: JobsCommandContext): 
   // opt-in AFTER preflight. Read sites keep checking the env var.
   if (hasFlag(args, '--allow-shell-jobs')) process.env.GBRAIN_ALLOW_SHELL_JOBS = '1';
 
+  // P1: bounded worker allow-list (`--only` / GBRAIN_WORKER_ONLY_NAMES).
+  // Parsed before either path constructs a worker so filtering is in place
+  // before the first claim.
+  let onlyNames: string[] | undefined;
+  try {
+    onlyNames = parseWorkerOnlyNames(args);
+  } catch (error) {
+    console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+
   const queueName = parseFlag(args, '--queue') ?? 'default';
   if (engine.kind === 'pglite') {
-    await drainPgliteQueue(engine, queue, queueName, registerBuiltinHandlers);
+    await drainPgliteQueue(engine, queue, queueName, registerBuiltinHandlers, onlyNames);
     // Wakeshift (plan D8): deliver the wakes this drain's jobs owe before the process exits; a no-op while off.
     await drainWakesUntilIdle(engine).catch(e => console.error(`[gbrain jobs] wake drain failed: ${e instanceof Error ? e.message : String(e)}`));
     return;
@@ -149,6 +161,29 @@ export async function runJobsWork({ args, engine, queue }: JobsCommandContext): 
     }
   }
 
+  // R22: refuse unknown `--only` names before any Postgres readiness, schema,
+  // or recovery work. A throwaway probe worker (no timers, no claims) reads the
+  // real handler registry; keepOnly below still enforces the same list.
+  if (onlyNames) {
+    const probe = new MinionWorker(engine, { queue: queueName, healthCheckInterval: 0 });
+    try {
+      await registerBuiltinHandlers(probe, engine, { quiet: true });
+    } catch (error) {
+      if (!isLocalConfigurationError(error)) throw error;
+      reportWorkerConfiguration(error);
+      process.exit(WORKER_EXIT_CONFIGURATION);
+    }
+    const registered = new Set(probe.registeredNames);
+    const unknownNames = onlyNames.filter(name => !registered.has(name));
+    if (unknownNames.length > 0) {
+      console.error(
+        `Error: unknown worker name(s) for --only: ${unknownNames.join(', ')}. ` +
+        `Registered: ${probe.registeredNames.join(', ')}`,
+      );
+      process.exit(WORKER_EXIT_CONFIGURATION);
+    }
+  }
+
   let childIdentity: Awaited<ReturnType<typeof checkWorkerStartup>>;
   try {
     childIdentity = await checkWorkerStartup(engine, childCliInvocation, childTiniPath);
@@ -207,6 +242,7 @@ export async function runJobsWork({ args, engine, queue }: JobsCommandContext): 
     reportWorkerConfiguration(error);
     process.exit(WORKER_EXIT_CONFIGURATION);
   }
+  if (onlyNames) worker.keepOnly(onlyNames);
 
   // Subscribe to self-health failures emitted by the worker. Library code
   // (worker.ts) never calls process.exit directly so it stays embeddable;
@@ -347,10 +383,12 @@ export async function drainPgliteQueue(
   queue: MinionQueue,
   queueName: string,
   registerHandlers: (worker: MinionWorker, engine: BrainEngine) => Promise<void>,
+  onlyNames?: string[],
 ): Promise<{ delayed: number }> {
   await queue.ensureSchema();
   const worker = new MinionWorker(engine, { queue: queueName, pollInterval: 200, healthCheckInterval: 0 });
   await registerHandlers(worker, engine);
+  if (onlyNames) worker.keepOnly(onlyNames);
   const names = worker.registeredNames;
   const count = async (statuses: string[]): Promise<number> => {
     const [row] = await engine.executeRaw<{ n: number }>(

@@ -74,6 +74,13 @@ const call = async (f: RefreshFixture, tool: string, args: Record<string, unknow
   return { isError: result.isError === true, body: JSON.parse(result.content[0]!.text) as Record<string, any> };
 };
 
+/** Fork visibility floor: a world fact in a source that is not federated is stored private and hidden from a remote recall. */
+async function setupSharedRefreshFixture(engine: BrainEngine, caseDir: string): Promise<RefreshFixture> {
+  const f = await setupRefreshFixture(engine, caseDir);
+  await engine.executeRaw(`UPDATE sources SET config = config || '{"federated": true}'::jsonb WHERE id = $1`, [f.alpha]);
+  return f;
+}
+
 async function seedEntity(f: RefreshFixture, sourceId = f.alpha): Promise<void> {
   await f.put(sourceId, ENTITY_SLUG, entityPage());
 }
@@ -126,7 +133,7 @@ async function withKilledSyncingRefresh(
   const caseDir = mkdtempSync(join(dir, 'killed-'));
   const home = join(caseDir, 'home');
   await withEnv({ GBRAIN_HOME: home }, async () => {
-    const f = await setupRefreshFixture(item.engine, caseDir);
+    const f = await setupSharedRefreshFixture(item.engine, caseDir);
     if (opts.seedUpstreamEntity) {
       f.push(`alpha/${ENTITY_SLUG}.md`, entityPage());
       expect((await refreshWorktree(f.engine, f.alpha)).status).toBe('completed');
@@ -165,7 +172,7 @@ test('slow active syncing refresh: remember refuses without journaling, doctor d
   for (const item of cases) {
     const caseDir = mkdtempSync(join(dir, 'live-'));
     await withEnv({ GBRAIN_HOME: join(caseDir, 'home') }, async () => {
-      const f = await setupRefreshFixture(item.engine, caseDir);
+      const f = await setupSharedRefreshFixture(item.engine, caseDir);
       try {
         await seedEntity(f);
         f.push('alpha/upstream-live.md', page('Upstream live', 'Incoming note during slow live refresh.'));

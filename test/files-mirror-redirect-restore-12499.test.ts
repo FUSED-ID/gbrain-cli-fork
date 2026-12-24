@@ -148,7 +148,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     expect(sha256(readFileSync(join(storageDir, `${markerB.prefix}scan.pdf`)))).toBe(hashB);
 
     // Redirect A: original removed, breadcrumb carries real local:// scheme and scoped storage_path.
-    const redirA = await runFilesCaptured(homeDir, ['redirect', dirA]);
+    const redirA = await runFilesCaptured(homeDir, ['redirect', dirA, '--yes-i-mean-it']);
     expect(redirA.exitCode).toBe(0);
     expect(existsSync(join(dirA, 'scan.pdf'))).toBe(false);
     const ptrAPath = join(dirA, 'scan.pdf.redirect.yaml');
@@ -188,7 +188,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     writeFileSync(join(dirB, 'scan.pdf'), bytesB);
 
     expect((await runFilesCaptured(homeDir, ['mirror', dirA])).exitCode).toBe(0);
-    expect((await runFilesCaptured(homeDir, ['redirect', dirA])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', dirA, '--yes-i-mean-it'])).exitCode).toBe(0);
     expect(existsSync(join(dirA, 'scan.pdf'))).toBe(false);
 
     // Now mirror B while A has only its remote copy + breadcrumb.
@@ -202,7 +202,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     expect(sha256(readFileSync(join(dirA, 'scan.pdf')))).toBe(hashA);
 
     // B's redirect + restore also preserves B's exact bytes.
-    expect((await runFilesCaptured(homeDir, ['redirect', dirB])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', dirB, '--yes-i-mean-it'])).exitCode).toBe(0);
     expect((await runFilesCaptured(homeDir, ['restore', dirB])).exitCode).toBe(0);
     expect(sha256(readFileSync(join(dirB, 'scan.pdf')))).toBe(hashB);
   });
@@ -222,7 +222,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     writeFileSync(join(dirB, 'IMG_0001.jpg'), bytesB);
 
     expect((await runFilesCaptured(homeDir, ['mirror', dirA])).exitCode).toBe(0);
-    expect((await runFilesCaptured(homeDir, ['redirect', dirA])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', dirA, '--yes-i-mean-it'])).exitCode).toBe(0);
     expect((await runFilesCaptured(homeDir, ['mirror', dirB])).exitCode).toBe(0);
 
     const markerA = parseYaml(readFileSync(join(dirA, '.supabase'), 'utf-8'));
@@ -246,7 +246,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
 
     writeFileSync(join(dirA, 'scan.pdf'), bytesA);
     expect((await runFilesCaptured(homeDir, ['mirror', dirA])).exitCode).toBe(0);
-    expect((await runFilesCaptured(homeDir, ['redirect', dirA])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', dirA, '--yes-i-mean-it'])).exitCode).toBe(0);
 
     // Simulate user copying dirA/.supabase into dirB (same prefix!).
     copyFileSync(join(dirA, '.supabase'), join(dirB, '.supabase'));
@@ -284,7 +284,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     expect(existsSync(`${fileA}.redirect.yaml`)).toBe(false);
 
     // Live redirect refuses unlink and exits 1.
-    const res = await runFilesCaptured(homeDir, ['redirect', dirA]);
+    const res = await runFilesCaptured(homeDir, ['redirect', dirA, '--yes-i-mean-it']);
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/mismatch/i);
     expect(existsSync(fileA)).toBe(true);
@@ -293,7 +293,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
 
     // Missing remote object also exits 1 and preserves local original.
     rmSync(join(storageDir, `${markerA.prefix}contract.pdf`));
-    const missingRes = await runFilesCaptured(homeDir, ['redirect', dirA]);
+    const missingRes = await runFilesCaptured(homeDir, ['redirect', dirA, '--yes-i-mean-it']);
     expect(missingRes.exitCode).toBe(1);
     expect(missingRes.stderr).toMatch(/not found in remote storage/i);
     expect(existsSync(fileA)).toBe(true);
@@ -312,7 +312,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
         stringifyYaml({ synced_at: '2026-12-01T00:00:00.000Z', bucket: 'brain-files', prefix: badPrefix, file_count: 1 }),
       );
       await expect(runFilesCaptured(homeDir, ['mirror', dirBad])).rejects.toThrow(/Blocked: \.supabase marker prefix/);
-      await expect(runFilesCaptured(homeDir, ['redirect', dirBad])).rejects.toThrow(/Blocked: \.supabase marker prefix/);
+      await expect(runFilesCaptured(homeDir, ['redirect', dirBad, '--yes-i-mean-it'])).rejects.toThrow(/Blocked: \.supabase marker prefix/);
       expect(existsSync(file)).toBe(true);
     }
 
@@ -458,7 +458,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
       ['Invoice #42.pdf', 'Budget 100%.csv', 'FAQ?.txt', 'My résumé 報告.pdf'].map(n => [n, sha256(readFileSync(join(dirSpecial, n)))]),
     );
     expect((await runFilesCaptured(homeDir, ['mirror', dirSpecial])).exitCode).toBe(0);
-    expect((await runFilesCaptured(homeDir, ['redirect', dirSpecial])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', dirSpecial, '--yes-i-mean-it'])).exitCode).toBe(0);
     expect((await runFilesCaptured(homeDir, ['restore', dirSpecial])).exitCode).toBe(0);
     for (const [fname, expected] of Object.entries(beforeHashes)) {
       expect(sha256(readFileSync(join(dirSpecial, fname)))).toBe(expected);
@@ -521,7 +521,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     writeFileSync(fileA, bytesA);
 
     expect((await runFilesCaptured(homeDir, ['mirror', dirA])).exitCode).toBe(0);
-    expect((await runFilesCaptured(homeDir, ['redirect', dirA])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', dirA, '--yes-i-mean-it'])).exitCode).toBe(0);
 
     const ptrPath = `${fileA}.redirect.yaml`;
     const ptr = parseYaml(readFileSync(ptrPath, 'utf-8'));
@@ -759,13 +759,13 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     );
     // Flat key holds WRONG bytes -> redirect refuses and preserves local original.
     writeFileSync(join(storageDir, 'legacy-item.pdf'), makeBytes(55, 1100));
-    expect((await runFilesCaptured(homeDir, ['redirect', preFixDir])).exitCode).toBe(1);
+    expect((await runFilesCaptured(homeDir, ['redirect', preFixDir, '--yes-i-mean-it'])).exitCode).toBe(1);
     expect(existsSync(join(preFixDir, 'legacy-item.pdf'))).toBe(true);
     expect(existsSync(join(preFixDir, 'legacy-item.pdf.redirect.yaml'))).toBe(false);
 
     // Flat key holds MATCHING bytes -> redirect succeeds with storage_path: legacy-item.pdf.
     writeFileSync(join(storageDir, 'legacy-item.pdf'), preFixBytes);
-    expect((await runFilesCaptured(homeDir, ['redirect', preFixDir])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', preFixDir, '--yes-i-mean-it'])).exitCode).toBe(0);
     expect(existsSync(join(preFixDir, 'legacy-item.pdf'))).toBe(false);
     const preFixPtr = parseYaml(readFileSync(join(preFixDir, 'legacy-item.pdf.redirect.yaml'), 'utf-8'));
     expect(preFixPtr.storage_path).toBe('legacy-item.pdf');
@@ -797,7 +797,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     expect(existsSync(`${nestedFile}.redirect.yaml`)).toBe(false);
 
     // Real redirect + re-mirror (must skip .redirect.yaml breadcrumb, not upload it!) + restore.
-    expect((await runFilesCaptured(homeDir, ['redirect', dirA])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', dirA, '--yes-i-mean-it'])).exitCode).toBe(0);
     expect(existsSync(nestedFile)).toBe(false);
     expect((await runFilesCaptured(homeDir, ['mirror', dirA])).exitCode).toBe(0);
     const marker = parseYaml(readFileSync(join(dirA, '.supabase'), 'utf-8'));
@@ -840,7 +840,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
 
     expect(runCli(['files', 'mirror', dir2023]).status).toBe(0);
     expect(runCli(['files', 'mirror', dir2024]).status).toBe(0);
-    expect(runCli(['files', 'redirect', dir2023]).status).toBe(0);
+    expect(runCli(['files', 'redirect', dir2023, '--yes-i-mean-it']).status).toBe(0);
     expect(existsSync(join(dir2023, 'scan.pdf'))).toBe(false);
     expect(runCli(['files', 'restore', dir2023]).status).toBe(0);
     expect(sha256(readFileSync(join(dir2023, 'scan.pdf')))).toBe(hash2023);
@@ -881,7 +881,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
 
     expect((await runFilesCaptured(sharedHome, ['mirror', redirectDir], engine)).exitCode).toBe(0);
     expect((await runFilesCaptured(sharedHome, ['mirror', restoreDir], engine)).exitCode).toBe(0);
-    expect((await runFilesCaptured(sharedHome, ['redirect', restoreDir], engine)).exitCode).toBe(0);
+    expect((await runFilesCaptured(sharedHome, ['redirect', restoreDir, '--yes-i-mean-it'], engine)).exitCode).toBe(0);
 
     await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
     for (const [sid, root] of [
@@ -914,7 +914,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
       // 2) redirect on a managed root refuses BEFORE creating pointer or unlinking original.
       let redirectErr: unknown;
       try {
-        await runFilesCaptured(sharedHome, ['redirect', redirectDir], engine);
+        await runFilesCaptured(sharedHome, ['redirect', redirectDir, '--yes-i-mean-it'], engine);
       } catch (e) {
         redirectErr = e;
       }

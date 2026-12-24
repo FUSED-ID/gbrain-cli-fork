@@ -212,6 +212,9 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     const slug = typeof job.data.slug === 'string' ? job.data.slug : '';
     if (!slug) throw new Error('facts-absorb job requires data.slug');
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : 'default';
+    // LGV ruling 2026-11-24: no fence write and no facts insert for a protected Binder page.
+    const { isProtectedBinderPage, PROTECTED_BINDER_SKIP } = await import('../../persistence/protected-binder-pages.ts');
+    if (isProtectedBinderPage(slug)) return { skipped: PROTECTED_BINDER_SKIP, slug, sourceId };
     const { readFactsBackstopJobPage } = await import('../../persistence/effect-facts.ts');
     const input = await readFactsBackstopJobPage(engine, job.data);
     if ('skipped' in input) return { skipped: input.skipped, slug, sourceId };
@@ -220,7 +223,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
 
     const { runFactsBackstop, coerceNotabilityFilter } = await import('../../facts/backstop.ts');
     const notabilityFilter = coerceNotabilityFilter(job.data.notabilityFilter);
-    const visibility = job.data.visibility === 'world' ? 'world' : 'private';
     const { isSegmentedPage } = await import('../../page-body/page-shape.ts');
     const segmented = isSegmentedPage(page);
     const { truthLead } = await import('../../page-body/segment-blocks.ts');
@@ -233,6 +235,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       computeExtractableWatermarkSha256Variants,
       computeFactsPolicyHash,
       DEFAULT_IN_FLIGHT_LEASE_MS,
+      flooredFactsVisibility,
       isMissingDerivedCoverageSchemaError,
       markFactsDispatched,
       normalizeFactsOriginKind,
@@ -247,6 +250,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       ? String((page as { knowledge_revision?: unknown }).knowledge_revision)
       : (typeof job.data.revision === 'string' ? job.data.revision : '');
     const extractableHash = segmented ? null : computeExtractableContentHash(page.compiled_truth);
+    // Floored before the hash: runFactsBackstop floors the same way, so the lease, the recorded outcome and the facts agree.
+    const visibility = await flooredFactsVisibility(engine, sourceId, job.data.visibility === 'world' ? 'world' : 'private', page);
     const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source });
 
     let attemptId: string | null = null;

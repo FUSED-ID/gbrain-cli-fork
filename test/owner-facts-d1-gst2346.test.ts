@@ -132,7 +132,8 @@ for (const kind of testBackends()) {
       setupGateway();
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
+      // DEC-2: owner fact cases retain their world-sharing contract on a federated source.
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`, [SRC]);
       h = await seedCallers(engine, SRC);
     }, 120_000);
 
@@ -424,7 +425,8 @@ for (const kind of testBackends()) {
       const kept = await hostFact('Globex host kept a pilot budget canaryreaderprivate', { entity: GLOBEX });
       const shared = await hostFact('Globex pilot runs on harbor ledgers canaryreadershared', { entity: GLOBEX, visibility: 'world' });
       expect(await h.row('canaryreaderprivate')).toMatchObject({ visibility: 'private', source_markdown_slug: GLOBEX });
-      expect(await h.row('canaryreadershared')).toMatchObject({ visibility: 'world', source_markdown_slug: GLOBEX });
+      // DEC-28: the private reader page floors an explicitly world-labelled fact to private.
+      expect(await h.row('canaryreadershared')).toMatchObject({ visibility: 'private', source_markdown_slug: GLOBEX });
       const recalled = (await h.call('owner', 'recall', { entity: GLOBEX })).text;
       expect([recalled.includes('canaryreaderprivate'), recalled.includes('canaryreadershared')]).toEqual([true, true]);
       expect((await h.call('alice', 'recall', { entity: GLOBEX })).text).not.toContain('canaryreader');

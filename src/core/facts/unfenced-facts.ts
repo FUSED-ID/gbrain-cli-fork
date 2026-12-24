@@ -53,6 +53,7 @@
  *   durability-hardened checkout commits the file.
  * A page that fails is reported in `failed_pages`; the others still fence.
  */
+import { isProtectedBinderPage, protectedSlugExclusionSql, protectedSlugSqlPatterns } from '../persistence/protected-binder-pages.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 
 import type { BrainEngine } from '../engine.ts';
@@ -160,6 +161,8 @@ export interface UnfencedFactsOutcome {
   unbound_refused: Array<{ source_id: string; slug: string; rows: number }>;
   /** Legacy rows this run left as they are because the fence codec would change them or the page already carries the claim (#6278). */
   unadoptable_rows: UnadoptableFactRecord[];
+  /** LGV ruling 2026-11-24: rows whose entity is a protected Binder page; never appended to its fence. */
+  skipped_protected?: number;
 }
 
 /**
@@ -329,7 +332,9 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     skipped_archived: 0, skipped_url_clone: 0, skipped_mirror_read_only: 0, skipped_rule_page: 0, pages_touched: 0, failed_pages: [], write_errors: 0, fenced_slugs: [], missing_files: [], unbound_refused: [], unadoptable_rows: [],
   };
   // #10005: every serve's maintenance sweep runs this, so the rows that can never be fenced here (no entity, no live
-  // page, a skipped source) are counted on the server and only the fenceable ones are transferred.
+  // page, a protected Binder page, a skipped source) are counted on the server and only the fenceable ones are transferred.
+  const protectedPatterns = protectedSlugSqlPatterns();
+  const protectedExpr = protectedPatterns.length ? `f.entity_slug IS NOT NULL AND f.entity_slug ~* ANY($${opts.sourceId !== undefined ? 2 : 1}::text[])` : 'FALSE';
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const { counts, targetOriginGuard } = await withoutCallerAccess(() => withEngineScope(engine, async () => {
     const pageLiveInner = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
@@ -337,11 +342,11 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     const targetGuard = `AND ${originActive} AND EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')})`;
     const countGuard = `AND ${originActive} AND (NOT ${pageLiveInner} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')}))`;
     const unfenced = `row_num IS NULL AND expired_at IS NULL AND dimension IS NULL ${countGuard}${opts.sourceId !== undefined ? ' AND source_id = $1' : ''}`;
-    const rows = await engine.executeRaw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(
-      `SELECT source_id, has_entity, page_exists, COUNT(*) AS n
-         FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${pageLiveInner} AS page_exists FROM facts f WHERE ${unfenced}) c
-        GROUP BY source_id, has_entity, page_exists`,
-      opts.sourceId !== undefined ? [opts.sourceId] : [],
+    const rows = await engine.executeRaw<{ source_id: string; has_entity: boolean; is_protected: boolean; page_exists: boolean; n: number | string }>(
+      `SELECT source_id, has_entity, is_protected, page_exists, COUNT(*) AS n
+         FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${protectedExpr} AS is_protected, ${pageLiveInner} AS page_exists FROM facts f WHERE ${unfenced}) c
+        GROUP BY source_id, has_entity, is_protected, page_exists`,
+      [...(opts.sourceId !== undefined ? [opts.sourceId] : []), ...(protectedPatterns.length ? [protectedPatterns] : [])],
     );
     return { counts: rows, targetOriginGuard: targetGuard };
   }));
@@ -351,6 +356,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     const n = Number(count.n);
     outcome.scanned += n;
     if (!count.has_entity) { outcome.skipped_no_entity += n; continue; }
+    if (count.is_protected) { outcome.skipped_protected = (outcome.skipped_protected ?? 0) + n; continue; }
     // A managed brain publishes through the source's maintenance authority,
     // which an archived source does not grant; it never blocks the others.
     if (managed && archived.has(count.source_id)) { outcome.skipped_archived += n; continue; }
@@ -369,11 +375,13 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
         ${targetOriginGuard}
         AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND ${pageLive}
+        ${protectedPatterns.length ? protectedSlugExclusionSql('f.entity_slug', 2) : ''}
       ORDER BY source_id, entity_slug, id`,
-    [[...fenceableSources]],
+    protectedPatterns.length ? [[...fenceableSources], protectedPatterns] : [[...fenceableSources]],
   );
   const groups = new Map<string, UnfencedFactRow[]>();
   for (const row of rows) {
+    if (isProtectedBinderPage(row.entity_slug!)) { outcome.skipped_protected = (outcome.skipped_protected ?? 0) + 1; continue; }
     if (isRuleSlug(row.entity_slug)) { outcome.skipped_rule_page += 1; continue; }
     const key = `${row.source_id}\0${row.entity_slug}`;
     groups.set(key, [...groups.get(key) ?? [], row]);

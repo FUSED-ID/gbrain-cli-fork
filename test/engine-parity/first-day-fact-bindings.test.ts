@@ -33,6 +33,14 @@ async function fact(engine: BrainEngine, overrides: Record<string, unknown> = {}
 }
 
 /**
+ * Fixture: a `world` row on a private page or in a source that is not shared, as stored before the fact floor
+ * (engine-sql/facts.ts floorVisibility), which now stores such a row `private`. The Rust store has no such floor.
+ */
+async function storedBeforeFloor(engine: BrainEngine, backend: string, id: number) {
+  if (backend !== 'rust') await engine.executeRaw(`UPDATE facts SET visibility = 'world' WHERE id = $1`, [id]);
+}
+
+/**
  * Every member this file touches is served on every arm, so a typed
  * `engine_capability_missing` refusal inside a case body is a lost engine
  * binding, never a pass: the Rust arm's harness counts a case that ENDS on a
@@ -183,6 +191,7 @@ describe('engine parity: first-day fact bindings', () => {
     engine = strictEngine(engine);
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     const row = await fact(engine, { source_markdown_slug: PAGE });
+    await storedBeforeFloor(engine, backend, row.id);
     await engine.expireFactSuperseded(row.id, null);
     await engine.insertFactWithdrawal('default', 'world', CLAIM, ENTITY, AT);
     const q = { sourceId: 'default', visibility: 'world', fact: CLAIM, entitySlug: ENTITY, ownPage: null };
@@ -207,6 +216,7 @@ describe('engine parity: first-day fact bindings', () => {
     engine = strictEngine(engine);
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     const row = await fact(engine, { source_markdown_slug: PAGE });
+    await storedBeforeFloor(engine, backend, row.id);
     await engine.expireFactSuperseded(row.id, null);
     await engine.insertFactWithdrawal('default', 'world', CLAIM, ENTITY, AT);
     const q = { sourceId: 'default', visibility: 'world', fact: CLAIM, entitySlug: ENTITY, page: OWN, owner: false, identity: [] as string[], satisfied: [] as string[] };
@@ -253,6 +263,7 @@ describe('engine parity: first-day fact bindings', () => {
     await createSource(engine, backend, 'vault', { owner_only: true });
     await engine.putPage(PAGE, note, { sourceId: 'vault' });
     const row = await engine.transaction(tx => tx.insertFacts([{ fact: CLAIM, source: 'chat', entity_slug: ENTITY, visibility: 'world', source_markdown_slug: PAGE, row_num: 1 } as never], { source_id: 'vault' }));
+    await storedBeforeFloor(engine, backend, row.ids[0]!);
     await engine.expireFactSuperseded(row.ids[0]!, null);
     await engine.insertFactWithdrawal('vault', 'world', CLAIM, ENTITY, AT);
     const q = { sourceId: 'vault', visibility: 'world', fact: CLAIM, entitySlug: ENTITY, page: OWN, owner: false, identity: ['member:alice-example'], satisfied: [] as string[] };

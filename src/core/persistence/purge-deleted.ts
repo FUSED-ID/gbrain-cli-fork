@@ -25,7 +25,8 @@ import { writerOnboardingPreflight } from './onboarding.ts';
 import { clearPurgePark, isParked, notePurgeSourceWriter, PURGE_PARK_LIMIT, purgeParkKey, prunePurgeParks, readPurgeParks, recordPurgeFailure, type PurgePark } from './purge-parks.ts';
 import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
-import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
+import { APPROVED_PURGE_JOB, assertPurgeConsent } from '../minions/handlers/purge.ts';
+import { skipPurgeWithoutConsent } from '../cycle/purge-consent.ts';
 import { assertBulkPurgeSafe } from './bulk-purge-breaker.ts';
 
 /**
@@ -210,6 +211,7 @@ export async function guardPurgeSet(ctx: OperationContext, params: Record<string
  */
 export async function guardPurgeJob(engine: BrainEngine, data: Record<string, unknown>): Promise<{ name: string; data: Record<string, unknown>; release?: () => Promise<boolean> }> {
   const { purge_targets: _submitted, approval_id: approvalId, allowBulkPurge: _untrustedBulkOverride, ...rest } = data;
+  if (rest.dryRun) return { name: 'purge', data: rest };
   if (rest.scope === 'sources' || !(await import('../policy/effects.ts')).purgeInsideRestoreWindow(rest.olderThanHours)) return { name: 'purge', data: rest };
   const hours = rest.olderThanHours as number;
   const approved = await guardPurgeSet({ engine, remote: false } as never, { older_than_hours: hours, ...(typeof approvalId === 'string' ? { approval_id: approvalId } : {}) },
@@ -224,6 +226,7 @@ export async function guardPurgeJob(engine: BrainEngine, data: Record<string, un
  * the owner's approval; an enqueue that throws gives the claim back.
  */
 export async function enqueueGuardedPurge<T>(engine: BrainEngine, data: Record<string, unknown>, add: (name: string, data: Record<string, unknown>) => Promise<T>): Promise<T> {
+  assertPurgeConsent(data);
   const guarded = await guardPurgeJob(engine, data);
   try { return await add(guarded.name, guarded.data); }
   catch (e) { await guarded.release?.(); throw e; }
@@ -653,8 +656,12 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   return parked ? { ...result, blocked: [...origins, ...result.blocked], origin_parked: parked } : result;
 }
 
-/** Cycle purge phase wrapper: turns a >50% bulk-purge abort into a warn result so sibling retention steps still run. */
-export async function purgeDeletedPagesForCycle(engine: BrainEngine, olderThanHours: number): Promise<DeletedPagePurge> {
+/**
+ * Cycle purge phase wrapper: turns a >50% bulk-purge abort into a warn result so sibling retention steps still run.
+ * It refuses without the operator's purge consent itself, so a caller that does not ask first cannot purge.
+ */
+export async function purgeDeletedPagesForCycle(engine: BrainEngine, olderThanHours: number, purgeConsent: { olderThanHours: number } | undefined): Promise<DeletedPagePurge> {
+  if (skipPurgeWithoutConsent(purgeConsent)) throw new Error('refusing purge without explicit consent');
   try {
     return await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true });
   } catch (e) {

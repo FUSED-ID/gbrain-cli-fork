@@ -3,6 +3,8 @@
  * coverage (page_extraction_state, v358).
  */
 import type { BrainEngine } from '../engine.ts';
+import { protectedSlugSqlPatterns } from '../persistence/protected-binder-pages.ts';
+import { heldWorkerSource } from './persistence-claims.ts';
 import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
   isContentCoveredOutcome,
@@ -167,6 +169,10 @@ export async function readDurableFactsOfferStateSql(
   return { exists: true, covered, pending, outcome: row.outcome, firstPendingAt: isoOrNull(row.first_pending_at) };
 }
 
+/**
+ * The pages whose derived state is due, oldest first. A held source's pages (`heldWorkerSource`) and protected Binder pages
+ * (the clause of `protectedSlugExclusionSql`) are left out before the limit: no job is queued for them and they take no slot.
+ */
 export async function discoverDueDerivedPagesSql(
   engine: BrainEngine,
   opts: {
@@ -180,6 +186,8 @@ export async function discoverDueDerivedPagesSql(
   const pipelineVersion = opts.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[pipeline];
   const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 50)));
   const includeRevisionDrift = opts.includeRevisionDrift === true;
+  const held = heldWorkerSource();
+  const protectedSlugs = protectedSlugSqlPatterns();
 
   const rows = !includeRevisionDrift
     ? await engine.executeRaw<Record<string, unknown>>(
@@ -214,6 +222,8 @@ export async function discoverDueDerivedPagesSql(
           AND NOT COALESCE(src.config->>'guest' = 'true', false)
           AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
           AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+          AND ($4::text IS NULL OR p.source_id <> $4::text)
+          AND NOT (p.slug ~* ANY($5::text[]))
           AND NOT (pg_catalog.row_security_active('guest_sources') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_sources'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
           AND NOT (pg_catalog.row_security_active('guest_marks') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_marks'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
           AND (s.in_flight_attempt_id IS NULL OR s.in_flight_lease_expires_at <= now())
@@ -245,7 +255,7 @@ export async function discoverDueDerivedPagesSql(
           )
         ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
         LIMIT $3::integer`,
-      [pipeline, pipelineVersion, limit],
+      [pipeline, pipelineVersion, limit, held, protectedSlugs],
     )
     : await engine.executeRaw<Record<string, unknown>>(
       `WITH cutoff AS (
@@ -282,6 +292,8 @@ export async function discoverDueDerivedPagesSql(
           AND NOT COALESCE(src.config->>'guest' = 'true', false)
           AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
           AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+          AND ($5::text IS NULL OR p.source_id <> $5::text)
+          AND NOT (p.slug ~* ANY($6::text[]))
           AND NOT (pg_catalog.row_security_active('guest_sources') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_sources'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
           AND NOT (pg_catalog.row_security_active('guest_marks') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol WHERE pol.polrelid = 'guest_marks'::regclass::oid AND pol.polpermissive AND pol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(pol.polroles) AS r(id) WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END)))
           AND (s.in_flight_attempt_id IS NULL OR s.in_flight_lease_expires_at <= now())
@@ -339,7 +351,7 @@ export async function discoverDueDerivedPagesSql(
           )
         ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
         LIMIT $4::integer`,
-      [pipeline, pipelineVersion, FACTS_DURABLE_SINCE_KEY, limit],
+      [pipeline, pipelineVersion, FACTS_DURABLE_SINCE_KEY, limit, held, protectedSlugs],
     );
 
   return rows.map((r) => ({

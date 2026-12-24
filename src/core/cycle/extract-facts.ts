@@ -56,7 +56,7 @@ import { sqlEngineKind } from '../sql-engine-kind.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
-import type { BrainEngine } from '../engine.ts';
+import type { BrainEngine, FactVisibility } from '../engine.ts';
 import type { Page } from '../types.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
@@ -97,6 +97,8 @@ import {
   type ExistingPageFact,
 } from './extract-facts-helpers.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
+import { floorFactRows } from '../engine-sql/facts.ts';
+import { enforcePrivateFactWrite } from '../private-source-routing.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
@@ -337,32 +339,29 @@ async function listExistingFactsForPage(
 /**
  * #12022: drop fence rows whose claim matches a `fact_purges` tombstone for
  * this source/page before reconcile matching or insertion so stale or held
- * fence rows never resurrect a purged claim or abort unrelated rows.
+ * fence rows never resurrect a purged claim or abort unrelated rows. `rows` carry the floored visibility (what the
+ * insert stores) and `stated` the one each fence cell names: a purge recorded under either drops the row.
  */
 async function filterPurgedExtractedFacts(
   db: BrainEngine,
   sourceId: string,
   slug: string,
-  rows: readonly FenceExtractedFact[],
+  rows: readonly FenceExtractedFact[], stated: ReadonlyMap<number, FactVisibility>,
 ): Promise<FenceExtractedFact[]> {
   if (!rows.length) return [];
   const flags = await db.readSourcePurgeFlags(sourceId);
   if (!flags.facts) return [...rows];
   const drop = new Set<number>();
   if (db.capabilities?.has('raw_sql') === false) {
-    for (const r of rows) {
-      const vis = r.visibility ?? 'private';
+    for (const r of rows) for (const vis of purgeVisibilities(r, stated)) {
       if (await db.isFactPurged(sourceId, vis, r.fact, slug) || (r.entity_slug && r.entity_slug !== slug && await db.isFactPurged(sourceId, vis, r.fact, r.entity_slug))) {
         drop.add(r.row_num);
       }
     }
   } else {
-    const payload = rows.map(r => ({
-      row_num: r.row_num,
-      claim: r.fact,
-      visibility: r.visibility ?? 'private',
-      entity_slug: r.entity_slug ?? null,
-    }));
+    const payload = rows.flatMap(r => purgeVisibilities(r, stated).map(visibility => ({
+      row_num: r.row_num, claim: r.fact, visibility, entity_slug: r.entity_slug ?? null,
+    })));
     const purged = await db.executeRaw<{ row_num: number }>(
       `WITH incoming AS MATERIALIZED (
         SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
@@ -381,6 +380,9 @@ async function filterPurgedExtractedFacts(
   }
   return drop.size ? rows.filter(r => !drop.has(r.row_num)) : [...rows];
 }
+
+const purgeVisibilities = (r: FenceExtractedFact, stated: ReadonlyMap<number, FactVisibility>): FactVisibility[] =>
+  [...new Set([r.visibility ?? 'private', stated.get(r.row_num) ?? 'private'])];
 
 /**
  * #12022: skip unmatched insert candidates that match a purge-hidden `needs_rederive`
@@ -470,6 +472,7 @@ interface FenceReconcilePlan {
   /** GBRA-161 PR 2: what the reconcile read of the fence; only a fence read whole retires rows (fence.ts). */
   read: FenceRead;
   extracted: FenceExtractedFact[];
+  stated: ReadonlyMap<number, FactVisibility>;
   matched: Map<number, ExistingPageFact>;
   stale: ExistingPageFact[];
   updates: FenceExtractedFact[];
@@ -538,13 +541,10 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
   const duplicates = duplicateActiveFenceRows(parsed.facts);
-  const extracted = await filterPurgedExtractedFacts(
-    db,
-    sourceId,
-    slug,
-    extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate })
-      .filter(f => !duplicates.has(f.row_num)),
-  );
+  // P4: the floor the insert applies comes before the purge filter and the matching; a purge of the stated visibility still drops its row.
+  const fenced = extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate }).filter(f => !duplicates.has(f.row_num));
+  const stated = new Map(fenced.map(f => [f.row_num, f.visibility ?? 'private']));
+  const extracted = await filterPurgedExtractedFacts(db, sourceId, slug, await floorFactRows(db, sourceId, slug, fenced), stated);
   // Reconcile by row number, the fence's own unique identity. A DB row whose
   // (row_num, claim) is still in the fence keeps its id and has its other
   // cells updated in place; a row whose number disappeared or whose claim
@@ -601,7 +601,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     inSync = extracted.every(f => resolveSupersession(f, byRow, links, slug, storedOf(f.row_num)).superseded_by === storedOf(f.row_num));
   }
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
-  return { fenceRows: parsed.facts.length, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync };
+  return { fenceRows: parsed.facts.length, read, extracted, stated, matched, stale: retired, updates, toInsert, kept, chain, inSync };
 }
 
 /**
@@ -649,14 +649,14 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   // #12022: re-check updates and inserts under the page lock BEFORE detaching stale rows so a concurrent purge
   // cannot be undone and a renumbered live non-hidden duplicate copy is preserved.
   const blockedUpdateIds = new Set<number>();
+  // P4: a source or page made private since the plan contracts these rows here, before the checks below read them.
+  const updates = await floorFactRows(tx, sourceId, slug, plan.updates), candidates = await floorFactRows(tx, sourceId, slug, writes.inserts);
   if (plan.updates.length && tx.capabilities?.has('raw_sql') === false) {
     sqlEngineKind('rust', 'extract_facts');
   } else if (plan.updates.length) {
-    const updateChecks = plan.updates.map(f => ({
-      id: Number(plan.matched.get(f.row_num)!.id),
-      visibility: f.visibility ?? 'private',
-      entity_slug: f.entity_slug ?? null,
-    }));
+    const updateChecks = updates.flatMap(f => purgeVisibilities(f, plan.stated).map(visibility => ({
+      id: Number(plan.matched.get(f.row_num)!.id), visibility, entity_slug: f.entity_slug ?? null,
+    })));
     const blocked = await tx.executeRaw<{ id: number }>(
       `WITH u AS MATERIALIZED (
         SELECT id, visibility, entity_slug
@@ -683,8 +683,8 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
     );
     for (const row of blocked) blockedUpdateIds.add(Number(row.id));
   }
-  const safeInserts = writes.inserts.length
-    ? await filterRederiveHiddenInserts(tx, sourceId, slug, await filterPurgedExtractedFacts(tx, sourceId, slug, writes.inserts))
+  const safeInserts = candidates.length
+    ? await filterRederiveHiddenInserts(tx, sourceId, slug, await filterPurgedExtractedFacts(tx, sourceId, slug, candidates, plan.stated))
     : [];
   for (const fact of writes.expireInPlace) {
     await tx.expireFactInPlace(sourceId, fact.id);
@@ -693,11 +693,12 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
     await tx.expireAndDetachFact(sourceId, fact.id);
   }
   const appliedUpdates: FenceExtractedFact[] = [];
-  for (const f of plan.updates) {
+  for (const f of updates) {
     const matched = plan.matched.get(f.row_num)!;
     if (blockedUpdateIds.has(Number(matched.id))) continue;
+    await enforcePrivateFactWrite(tx, { sourceId, pageSlug: slug, entitySlug: f.entity_slug, visibility: f.visibility });
     await tx.updateFenceFactCells(sourceId, matched.id, {
-      kind: f.kind ?? 'fact', visibility: f.visibility ?? 'private', notability: f.notability ?? 'medium',
+      kind: f.kind ?? 'fact', visibility: f.visibility, notability: f.notability ?? 'medium',
       context: reconciledContext(matched, f), validFrom: f.valid_from?.toISOString() ?? null,
       setValidUntil: f.expired_at == null, validUntil: f.valid_until?.toISOString() ?? null,
       expiredAt: f.expired_at?.toISOString() ?? null, source: f.source, confidence: f.confidence ?? 1.0,

@@ -12,6 +12,7 @@
  */
 import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { heldWorkerSource } from './persistence-claims.ts';
 
 /**
  * `readRequestEffects`, every kind: $1 request id. The text `publicEffectsForRequest` (persistence/effect-journal.ts) has always
@@ -88,7 +89,8 @@ export async function listEmbeddingCandidates(exec: LegacyUnscopedRead, sourceId
 }
 
 /**
- * `selectClaimableEffect`: $1 host id, $2 the owner keys proved dead (`pid:nonce:start`). The text
+ * `selectClaimableEffect`: $1 host id, $2 the owner keys proved dead (`pid:nonce:start`), $3 the held source
+ * (`heldWorkerSource`) or null. An older effect can lack source_id; its request records the original source. The text
  * `claimPersistenceEffect` (persistence/effect-journal.ts) has always sent, with `DEAD_OWNER_EFFECT_SQL('e', '$2')` and
  * `refreshFenceClear('e')` written out; test/persistence-effect-statements.test.ts checks it against those builders.
  */
@@ -98,6 +100,7 @@ export const CLAIMABLE_EFFECT_SQL = `SELECT e.* FROM persistence_effects e
   AND e.claim_owner->>'token'=e.execution_token::text AND concat_ws(':',e.claim_owner->'owner'->>'pid',e.claim_owner->'owner'->>'nonce',e.claim_owner->'owner'->>'start')=ANY($2::text[])) AND e.next_attempt_at<=now()
       AND (e.worktree_id IS NULL OR w.owner_host_id=$1::uuid) AND (e.worktree_id IS NULL OR NOT EXISTS (SELECT 1 FROM persistence_worktree_refreshes fence WHERE fence.worktree_id=e.worktree_id
         AND fence.state IN ('fenced','merged','recovery_required')))
+      AND ($3::text IS NULL OR COALESCE(e.source_id,(SELECT origin.source_id FROM persistence_requests origin WHERE origin.id=e.request_id)) <> $3::text)
       AND e.recovery IS NULL AND NOT EXISTS (SELECT 1 FROM persistence_effects blocked
         WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM persistence_requests blocked
@@ -110,9 +113,9 @@ export const CLAIMABLE_EFFECT_SQL = `SELECT e.* FROM persistence_effects e
  * The next effect host `hostId` may claim, row-locked for the caller's transaction (skipping rows another transaction
  * holds), or null: a queued effect, or a running one whose lease ran out or whose owner is in `deadOwners`, due now,
  * on no worktree or on one this host owns with no refresh fence, with no recovery on it or its worktree, and not behind
- * an unsettled withdrawal mirror of its request. Oldest due first. A host id that is not a uuid refuses, as `::uuid` does.
+ * an unsettled withdrawal mirror of its request, and not of the held source. Oldest due first. A host id that is not a uuid refuses, as `::uuid` does.
  */
 export async function selectClaimableEffect<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, deadOwners: readonly string[]): Promise<R | null> {
-  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]]);
+  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners], heldWorkerSource()]);
   return row ?? null;
 }

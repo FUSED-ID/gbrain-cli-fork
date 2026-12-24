@@ -84,6 +84,7 @@ import { pullStrategyOf } from '../core/git-remote.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 import { opError } from '../core/ops/contract.ts';
 import { requireLegacyPart5Sql } from '../core/legacy-part5-surface.ts';
+import { runProvisionPrivateRouting } from './sources-provision-private-routing.ts';
 
 // ── Validation ──────────────────────────────────────────────
 
@@ -146,6 +147,7 @@ async function countPages(engine: BrainEngine, sourceId: string): Promise<number
   );
   return rows[0]?.n ?? 0;
 }
+
 
 // ── Subcommand: add ─────────────────────────────────────────
 
@@ -1875,6 +1877,7 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
 export async function runSources(engine: BrainEngine, args: string[]): Promise<void> {
   const sub = args[0];
   const rest = args.slice(1);
+  if (sub === 'provision-private-routing') return runProvisionPrivateRouting(engine, rest);
   if (sub === 'reconcile') {
     const { runReconcileCli } = await import('./source-reconcile.ts');
     return runReconcileCli(rest, engine);

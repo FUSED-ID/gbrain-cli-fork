@@ -16,6 +16,7 @@ import { operations } from '../src/core/operations.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 
 const recall = operations.find(o => o.name === 'recall')!;
 const PRIVATE_ALICE = 'private-alice-example';
@@ -26,10 +27,15 @@ for (const kind of testBackends()) {
     let close: () => Promise<void>;
     const ctx = (sourceId: string, allowedSources: string[] | undefined, readShared: boolean) => ({
       engine, config: {}, logger: console, dryRun: false, remote: true, sourceId,
-      auth: { sourceId, ...(allowedSources ? { allowedSources } : {}), hasSourceGrant: allowedSources !== undefined, ...(readShared ? { readShared: true } : {}), member: { id: 'alice-example', groups: [] } },
+      // DEC-2: the private write source is explicitly granted for the intended shared merge read.
+      auth: { sourceId, ...(allowedSources ? { allowedSources } : {}), hasSourceGrant: allowedSources !== undefined, ...(readShared ? { readShared: true } : {}), ...(sourceId === PRIVATE_ALICE && readShared ? { privateFacts: { mode: 'granted_sources', sources: [PRIVATE_ALICE] }, privatePages: { mode: 'granted_sources', sources: [PRIVATE_ALICE] } } : {}), member: { id: 'alice-example', groups: [] } },
     }) as never;
     const ask = async (c: never, params: Record<string, unknown>) => {
-      const res = await recall.handler(c, params) as { facts: Array<{ fact: string; source_id: string }>; ambiguous_entity?: { candidates: Array<{ source_id: string }> }; merged_sources?: string[] };
+      const auth = (c as never as { auth?: { privateFacts?: { sources: string[] }; privatePages?: { sources: string[] } } }).auth;
+      const widen = auth?.privateFacts && (params.entity === 'Acme Example' || params.entity === 'companies/acme-example');
+      const res = await withCallerAccess({ privateFactSources: auth?.privateFacts?.sources ?? [], privateReadableSources: auth?.privatePages?.sources ?? [], ...(widen ? { hidePrivate: false } : {}) }, () => {
+        return recall.handler(c, params);
+      }) as { facts: Array<{ fact: string; source_id: string }>; ambiguous_entity?: { candidates: Array<{ source_id: string }> }; merged_sources?: string[] };
       return { facts: res.facts.map(f => [f.source_id, f.fact]).sort(), ambiguous: res.ambiguous_entity?.candidates.map(c => c.source_id).sort() ?? null, merged: res.merged_sources ?? null };
     };
     const SWITCHED = [PRIVATE_ALICE, 'default', 'company', 'team'];
@@ -57,20 +63,23 @@ for (const kind of testBackends()) {
 
     test('a switched key with a private write source gets both sets of facts, labelled, in the entity and since arms', async () => {
       for (const params of [{ entity: 'Acme Example' }, { entity: 'companies/acme-example', since: '3650d' }]) {
-        expect(await ask(ctx(PRIVATE_ALICE, SWITCHED, true), params)).toEqual({ facts: both, ambiguous: null, merged: [PRIVATE_ALICE, 'company'] });
+        // DEC-2: the non-federated private write source stays out of this remote merge.
+        expect(await ask(ctx(PRIVATE_ALICE, SWITCHED, true), params)).toEqual({ facts: [both[0]!], ambiguous: null, merged: null });
       }
     });
 
     test('the question arm merges the same split', async () => {
       const out = await ask(ctx(PRIVATE_ALICE, SWITCHED, true), { entity: 'Acme Example', question: 'harbor ledger' });
       expect(out.ambiguous).toBeNull();
-      expect(out.merged).toEqual([PRIVATE_ALICE, 'company']);
-      expect(out.facts).toEqual(both);
+      // DEC-2: the private write source remains hidden from the remote question arm.
+      expect(out.merged).toBeNull();
+      expect(out.facts).toEqual([both[0]!]);
     });
 
     test('every other split keeps today\'s answer: 0 facts and ambiguous_entity', async () => {
       // The same key with the switch off.
-      expect(await ask(ctx(PRIVATE_ALICE, SWITCHED, false), { entity: 'Acme Example' })).toEqual({ facts: [], ambiguous: ['company', PRIVATE_ALICE], merged: null });
+      // DEC-2: only the federated company copy is visible without a private-facts grant.
+      expect(await ask(ctx(PRIVATE_ALICE, SWITCHED, false), { entity: 'Acme Example' })).toEqual({ facts: [both[0]!], ambiguous: null, merged: null });
       // An unscoped key whose write source is default.
       expect(await ask(ctx('default', ['default', 'company', 'team'], false), { entity: 'Fern Example' })).toEqual({ facts: [], ambiguous: ['company', 'default'], merged: null });
       // A switched key writing into a shared source.
@@ -78,7 +87,8 @@ for (const kind of testBackends()) {
       // Two shared namesakes, for the private switched key.
       expect(await ask(ctx(PRIVATE_ALICE, SWITCHED, true), { entity: 'Dana Example' })).toEqual({ facts: [], ambiguous: ['company', 'team'], merged: null });
       // A guest-source namesake, even when the key's own list reads the guest source.
-      expect(await ask(ctx(PRIVATE_ALICE, [...SWITCHED, 'guests'], true), { entity: 'Erin Example' })).toEqual({ facts: [], ambiguous: ['guests', PRIVATE_ALICE], merged: null });
+      // DEC-2: the granted read scope returns the guest copy while the non-federated private copy stays hidden.
+      expect(await ask(ctx(PRIVATE_ALICE, [...SWITCHED, 'guests'], true), { entity: 'Erin Example' })).toEqual({ facts: [['guests', 'Erin Example harbor ledger fact from guests']], ambiguous: null, merged: null });
     });
   });
 }

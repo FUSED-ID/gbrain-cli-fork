@@ -169,6 +169,22 @@ for (const kind of testBackends()) {
         out['facts entity'] = facts;
         return out;
       };
+      /**
+       * DEC-28 (29 Nov 2026): the fork P4 page floor stays. On the repo-less brain, remember floors the facts on the
+       * folder-rule and derived origins to private, and a private fact stays out of the entity page's indexed facts
+       * fence, so search does not find it there. The owner still reads those facts on recall and query. The git fixture
+       * inserts its fact rows directly as world, so its expectations do not change.
+       */
+      const expectedUnderPageFloor = (origins: Origin[], derivedOf: Origin[]) => {
+        const out = expected(origins, derivedOf);
+        if (store === 'database') for (const [label, op] of READS) if (op === 'search') out[label] = out[label]!.filter(k => !k.endsWith('.fact'));
+        return out;
+      };
+      /** The stored visibility of every fixture fact, by entity: private under the page floor on the repo-less brain. */
+      const storedFactVisibility = async () => Object.fromEntries((await engine.executeRaw<{ entity_slug: string; visibility: string }>(
+        'SELECT entity_slug, visibility FROM facts WHERE source_id = $1 AND expired_at IS NULL', [SRC])).map(r => [r.entity_slug, r.visibility]));
+      const floorFactVisibility = () => Object.fromEntries((Object.keys(ORIGINS) as Origin[]).filter(o => ORIGINS[o].derive)
+        .map(o => [ORIGINS[o].slug, store === 'database' ? 'private' : 'world']));
       const withOptIn = async <T>(fn: () => Promise<T>): Promise<T> => {
         await setOwnerReadsRestricted(engine, true, { remote: false });
         __resetPrivateVisibilityCacheForTests();
@@ -250,13 +266,15 @@ for (const kind of testBackends()) {
       }, 120_000);
 
       test('with no setting, the owner reads the derived pages and facts of every origin it reads, and nothing kept to other members', async () => {
-        expect(await seenBy('owner')).toEqual(expected(['health', 'grp', 'open'], ['health', 'grp']));
+        expect(await storedFactVisibility()).toEqual(floorFactVisibility());
+        expect(await seenBy('owner')).toEqual(expectedUnderPageFloor(['health', 'grp', 'open'], ['health', 'grp']));
       }, 300_000);
 
       test('the opt-in extends that to pages and rules kept to other members, never another member\'s member page', async () => {
         await withOptIn(async () => {
           expect((await ownerView(engine)).reads_restricted).toBe(true);
-          expect(await seenBy('owner')).toEqual(expected(['health', 'grp', 'team', 'readers', 'ledger', 'open'], ['health', 'grp', 'team']));
+          expect(await storedFactVisibility()).toEqual(floorFactVisibility());
+          expect(await seenBy('owner')).toEqual(expectedUnderPageFloor(['health', 'grp', 'team', 'readers', 'ledger', 'open'], ['health', 'grp', 'team']));
         });
       }, 300_000);
 

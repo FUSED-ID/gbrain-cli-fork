@@ -1,7 +1,7 @@
 /**
  * Source scan behind test/config-reader-keys-registered.test.ts (#6780).
  *
- * Finds every `getConfig(<arg>)` call under a root and resolves its argument
+ * Finds every config-reader property call under a root and resolves its argument
  * syntactically: a string literal, a template literal (to its static prefix),
  * a const in scope (same file, named import, or a destructured dynamic
  * import), a const object's property, both arms of `?:`/`??`/`||`, or a
@@ -17,7 +17,24 @@ export type ConfigReadTarget =
   | { kind: 'template'; prefix: string }
   | { kind: 'unresolved'; via: 'parameter' | 'other' };
 
-export interface ConfigRead { file: string; line: number; expr: string; target: ConfigReadTarget }
+type ReaderName = 'getConfig' | 'getConfigValues';
+const isReaderName = (name: string): name is ReaderName => name === 'getConfig' || name === 'getConfigValues';
+
+/** Modules (relative to the scan root) whose exported getConfig/getConfigValues are the config readers. */
+export const READER_MODULES: ReadonlySet<string> = new Set([
+  'src/core/engine-sql/config.ts',
+  'src/core/rust-engine/store-members/config.ts',
+]);
+
+export interface ConfigRead { file: string; line: number; expr: string; method: ReaderName; target: ConfigReadTarget }
+
+export interface ConfigStateEntry { key: string; prefix?: true }
+
+/** Returns the internal-state entries with no statically resolved reader. */
+export function staleConfigState(reads: readonly ConfigRead[], entries: readonly ConfigStateEntry[]): string[] {
+  return entries.filter((entry) => !reads.some((read) => (read.target.kind === 'keys' && read.target.keys.some((key) => (entry.prefix ? key.startsWith(entry.key) : key === entry.key)))
+    || (read.target.kind === 'template' && entry.prefix && read.target.prefix.startsWith(entry.key)))).map((entry) => entry.key);
+}
 
 const MAX_DEPTH = 8;
 
@@ -142,6 +159,99 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
   };
 
   const fileOf = (n: ts.Node): string => n.getSourceFile().fileName;
+
+  /**
+   * Receiver provenance, by binding rather than by variable name. A receiver is a config reader unless its binding
+   * proves otherwise: a const object literal or function, a `new` of a class that is not an engine, or `this` in a
+   * class that is not an engine. A parameter counts only when its name is `engine` or `tx`, or its declared type
+   * names `Engine`, `BrainEngine` or the Rust store's `StoreBrain`. Any other parameter is recorded unresolved by the visitor, so a fake receiver
+   * cannot publish a key. A binding the scan cannot see (a namespace import, a global) and a chain through another
+   * object still count as readers.
+   */
+  const ENGINE_TYPE = /\b(?:BrainEngine|[A-Za-z]*Engine|ConfigReader|LegacyUnscopedRead|SqlExecutor|EngineSql)\b/;
+  const ENGINE_PARAM_TYPE = /\b(?:BrainEngine|Engine|StoreBrain)\b/;
+  const isEngineClass = (node: ts.ClassLikeDeclaration): boolean => (node.name !== undefined && /Engine$/.test(node.name.text))
+    || (node.heritageClauses ?? []).some((h) => h.types.some((t) => ENGINE_TYPE.test(t.getText())));
+
+  const isEngineParameter = (node: ts.ParameterDeclaration): boolean => {
+    const name = ts.isIdentifier(node.name) ? node.name.text : '';
+    if (name === 'engine' || name === 'tx') return true;
+    return node.type !== undefined && ENGINE_PARAM_TYPE.test(node.type.getText());
+  };
+
+  const parameterReceiver = (raw: ts.Expression): ts.ParameterDeclaration | null => {
+    const e = strip(raw);
+    if (!ts.isIdentifier(e)) return null;
+    const binding = lookup(e, fileOf(e), 0);
+    return binding && ts.isParameter(binding as ts.Node) ? binding as ts.ParameterDeclaration : null;
+  };
+
+  const isConfigReaderReceiver = (raw: ts.Expression): boolean => {
+    const e = strip(raw);
+    if (e.kind === ts.SyntaxKind.ThisKeyword) {
+      for (let node: ts.Node | undefined = e.parent; node; node = node.parent) {
+        if (ts.isClassLike(node)) return isEngineClass(node);
+        if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) {
+          const self = node.parameters.find((p) => ts.isIdentifier(p.name) && p.name.text === 'this');
+          return self?.type ? ENGINE_TYPE.test(self.type.getText()) : true;
+        }
+      }
+      return true;
+    }
+    // A chain (ctx.engine, this.engine, deps.brain) is read through an object the scan does not type: a reader.
+    if (!ts.isIdentifier(e)) return true;
+    const binding = lookup(e, fileOf(e), 0);
+    if (!binding) return true;
+    const node = binding as ts.Node;
+    if (ts.isParameter(node)) return isEngineParameter(node);
+    if (ts.isFunctionLike(node) || ts.isForOfStatement(node)) return !ts.isFunctionLike(node);
+    const init = strip(binding as ts.Expression);
+    if (ts.isObjectLiteralExpression(init) || ts.isArrowFunction(init) || ts.isFunctionExpression(init)) return false;
+    if (ts.isNewExpression(init)) return ENGINE_TYPE.test(init.expression.getText());
+    return true;
+  };
+
+  const hasLexicalShadow = (id: ts.Identifier): boolean => {
+    for (let node: ts.Node | undefined = id.parent; node; node = node.parent) {
+      if (ts.isFunctionLike(node) && node.parameters.some((p) => bindsName(p.name, id.text))) return true;
+      if (ts.isBlock(node) || ts.isSourceFile(node) || ts.isModuleBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+        for (const stmt of node.statements) {
+          if (ts.isImportDeclaration(stmt)) continue;
+          if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === id.text) return true;
+          if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((d) => bindsName(d.name, id.text))) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  /**
+   * A bare call is a config read only when its callee is a named import (aliased or not) of a reader exported by one
+   * of READER_MODULES. Returns the reader's own name and the index of its key argument (the parameter named `key` or
+   * `keys`), or null for an unrelated import, a local function or a shadowed name.
+   */
+  const importedReader = (id: ts.Identifier): { method: ReaderName; keyArg: number } | null => {
+    if (hasLexicalShadow(id)) return null;
+    for (const stmt of source(fileOf(id)).statements) {
+      if (!ts.isImportDeclaration(stmt) || !stmt.importClause?.namedBindings || !ts.isNamedImports(stmt.importClause.namedBindings)) continue;
+      const el = stmt.importClause.namedBindings.elements.find((e) => e.name.text === id.text);
+      if (!el) continue;
+      const original = (el.propertyName ?? el.name).text;
+      if (!isReaderName(original)) return null;
+      const target = moduleFile(fileOf(id), (stmt.moduleSpecifier as ts.StringLiteral).text);
+      if (!target || !READER_MODULES.has(relative(root, target))) return null;
+      const decl = exported(target, original, 0);
+      let fn: ts.FunctionLikeDeclaration | null = null;
+      if (decl && ts.isFunctionLike(decl as ts.Node)) fn = decl as ts.FunctionLikeDeclaration;
+      else if (decl && !ts.isParameter(decl as ts.Node) && !ts.isForOfStatement(decl as ts.Node)) {
+        const init = strip(decl as ts.Expression);
+        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) fn = init;
+      }
+      const keyArg = fn ? fn.parameters.findIndex((p) => ts.isIdentifier(p.name) && (p.name.text === 'key' || p.name.text === 'keys')) : -1;
+      return { method: original, keyArg: Math.max(0, keyArg) };
+    }
+    return null;
+  };
 
   const OTHER: ConfigReadTarget = { kind: 'unresolved', via: 'other' };
 
@@ -273,14 +383,45 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
     const visit = (n: ts.Node) => {
       if (ts.isCallExpression(n) && n.arguments.length > 0) {
         const callee = n.expression;
-        const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '';
-        if (name === 'getConfig') {
-          const arg = n.arguments[0];
+        let reader: { method: ReaderName; keyArg: number } | null = null;
+        if (ts.isPropertyAccessExpression(callee)) {
+          if (isReaderName(callee.name.text)) {
+            const param = parameterReceiver(callee.expression);
+            if (param && !isEngineParameter(param)) {
+              const arg = n.arguments[0];
+              if (arg) {
+                const name = callee.name.text;
+                const would = name === 'getConfigValues' ? elementsOf(arg, 0) : resolveExpr(arg, 0);
+                // A dynamic getConfigValues list on a non-engine receiver stays out of the inventory, as it does for a reader.
+                if (!(name === 'getConfigValues' && would.kind === 'unresolved')) {
+                  reads.push({
+                    file: relative(root, path),
+                    line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1,
+                    expr: arg.getText().replace(/\s+/g, ' '),
+                    method: name,
+                    target: would.kind === 'unresolved' ? would : { kind: 'unresolved', via: 'parameter' },
+                  });
+                }
+              }
+            } else if (isConfigReaderReceiver(callee.expression)) reader = { method: callee.name.text, keyArg: 0 };
+          }
+        } else if (ts.isIdentifier(callee)) {
+          reader = importedReader(callee);
+        }
+        const arg = reader ? n.arguments[reader.keyArg] : undefined;
+        if (reader && arg) {
+          const name = reader.method;
+          const target = name === 'getConfigValues' ? elementsOf(arg, 0) : resolveExpr(arg, 0);
+          // The keyed reader has many intentionally dynamic callers. This guard
+          // only claims statically resolved string-literal keys, while preserving
+          // the existing unresolved-read inventory for getConfig().
+          if (name === 'getConfigValues' && target.kind === 'unresolved') return;
           reads.push({
             file: relative(root, path),
             line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1,
             expr: arg.getText().replace(/\s+/g, ' '),
-            target: resolveExpr(arg, 0),
+            method: name,
+            target,
           });
         }
       }

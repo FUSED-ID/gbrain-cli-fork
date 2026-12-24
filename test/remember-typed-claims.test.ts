@@ -65,7 +65,8 @@ for (const kind of testBackends()) {
     afterAll(async () => { __setEmbedTransportForTests(null); resetGateway(); await disposePersistenceConsumer(engine); await close?.(); });
     beforeEach(async () => {
       src = 'typed-' + randomUUID().slice(0, 8);
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [src]);
+      // DEC-2: typed claim recall uses a federated source so the remote fence assertion remains reachable.
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb)`, [src]);
       configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: DIM, env: { OPENAI_API_KEY: 'sk-test-deterministic' } });
       await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ ['openai:text-embedding-3-small@' + DIM]: 0.95 }));
       __setEmbedTransportForTests((async (opts: { values: string[] }) => ({

@@ -20,6 +20,14 @@ export const PROTOCOL_PREDICATE_SQL = "set_config('gbrain.persistence_protocol',
  */
 export const FOREGROUND_PRIORITY_CONFIG_SQL = "NOT EXISTS (SELECT 1 FROM config WHERE key='sync.foreground_priority' AND lower(trim(value)) IN ('0','false'))";
 
+/**
+ * The source the operator holds back from this worker (GBRAIN_WORKER_HELD_SOURCE), or null. Every claim, probe, settle and
+ * coverage scan in engine-sql leaves its rows out; persistence/worker-source-hold.ts is the same rule for the journal's own text.
+ */
+export function heldWorkerSource(): string | null {
+  return process.env.GBRAIN_WORKER_HELD_SOURCE || null;
+}
+
 /** The three texts the `foreground_priority` switch can take. */
 const PRIORITY_SQL = { on: 'true', off: 'false', config: FOREGROUND_PRIORITY_CONFIG_SQL } as const;
 
@@ -35,10 +43,14 @@ export function foregroundPriorityText(priority: boolean | null | undefined): st
 /**
  * `claimableWriteSql(priority, lanes)` (journal.ts): the rows `claimNextWrite` may claim. `hostId` and `excludeRoots`
  * bind as $1 and $2, the text the journal writes; with no `laneRoots` the lane list is the empty literal, as there.
+ * A held source's rows are left out; with no hold the text has no such term.
  */
 export function claimableWriteFragment(priority: boolean | null | undefined, hostId: string, excludeRoots: string[], laneRoots?: string[]): SqlFragment {
   const p = trustedSql(PRIORITY_SQL[priorityKey(priority)]);
   const lanes = laneRoots === undefined ? sqlFragment`'{}'::text[]` : sqlFragment`${laneRoots}::text[]`;
+  const held = heldWorkerSource();
+  const notHeld = held === null ? sqlFragment`` : sqlFragment`
+      AND r.source_id <> ${held}::text`;
   return sqlFragment`(r.state='queued' OR (r.state='deferred' AND (r.deferred_refresh_id IS NOT NULL OR r.deferred_import_from IS NOT NULL)
         AND (r.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
           WHERE released.id=r.deferred_refresh_id AND released.released_at IS NOT NULL))
@@ -75,7 +87,7 @@ export function claimableWriteFragment(priority: boolean | null | undefined, hos
         AND (earlier.deferred_import_from IS NULL OR EXISTS (SELECT 1 FROM sources imported
           WHERE imported.id=earlier.source_id AND COALESCE(imported.last_commit,'')<>earlier.deferred_import_from))))
       AND NOT ((${p}) AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND EXISTS (SELECT 1 FROM persistence_requests ahead
-        WHERE ahead.worktree_id=r.worktree_id AND ahead.sequence>r.sequence AND ahead.state IN ('running','recovering') AND NOT COALESCE(ahead.intent->>'kind','') LIKE 'managed_sync_%'))`;
+        WHERE ahead.worktree_id=r.worktree_id AND ahead.sequence>r.sequence AND ahead.state IN ('running','recovering') AND NOT COALESCE(ahead.intent->>'kind','') LIKE 'managed_sync_%'))${notHeld}`;
 }
 
 /** `hasClaimableWrite`: whether `claimNextWrite` would find a row now. */
@@ -245,6 +257,7 @@ const CLAIM_HEAD = [
       AND NOT ((((`,
 `) AND NOT (COALESCE(r.worktree_id::text,'db:'||r.source_incarnation::text)=ANY($3::text[])))) AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND EXISTS (SELECT 1 FROM persistence_requests ahead
         WHERE ahead.worktree_id=r.worktree_id AND ahead.sequence>r.sequence AND ahead.state IN ('running','recovering') AND NOT COALESCE(ahead.intent->>'kind','') LIKE 'managed_sync_%'))
+        AND ($7::text IS NULL OR r.source_id <> $7::text)
         -- On a root whose lane groups run in this process only a foreground write is claimed (beside them).
         AND NOT (r.worktree_id::text=ANY($4::text[]) AND (COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' OR NOT ((`,
 `) AND NOT (COALESCE(r.worktree_id::text,'db:'||r.source_incarnation::text)=ANY($3::text[])))))
@@ -263,10 +276,10 @@ const CLAIM_HEAD = [
  * or breaks up its lane groups. With no live lease nothing changes: a crashed drainer's rows still drain through any consumer.
  * The holder is read only when the head row is a sync row, so a foreground write's claim costs no extra statement.
  *
- * The ordering term ($7 the sync lock id prefix, $8 pid, $9 host) goes first in such a consumer's claim order.
+ * The ordering term ($8 the sync lock id prefix, $9 pid, $10 host) goes first in such a consumer's claim order.
  */
-const CLAIM_HEAD_LEASE_HELD = `EXISTS (SELECT 1 FROM gbrain_cycle_locks l WHERE COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND l.id=$7::text||r.source_id
-  AND l.ttl_expires_at>now() AND NOT (l.holder_pid=$8::integer AND l.holder_host IS NOT DISTINCT FROM $9::text)), `;
+const CLAIM_HEAD_LEASE_HELD = `EXISTS (SELECT 1 FROM gbrain_cycle_locks l WHERE COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND l.id=$8::text||r.source_id
+  AND l.ttl_expires_at>now() AND NOT (l.holder_pid=$9::integer AND l.holder_host IS NOT DISTINCT FROM $10::text)), `;
 
 /** What the FIFO head read (`claimNextWrite`) selects by; journal.ts documents each input. */
 export interface ClaimHeadSpec {
@@ -284,7 +297,7 @@ export interface ClaimHeadSpec {
   syncSeen: Record<string, string>;
   /** The `foreground_priority` environment override, or null for the brain config row. */
   priority: boolean | null;
-  /** A non-resident consumer ranks a sync row whose drain lease another live process holds last: $7 the sync lock id prefix, $8 pid, $9 host. Null for a resident consumer. */
+  /** A non-resident consumer ranks a sync row whose drain lease another live process holds last: $8 the sync lock id prefix, $9 pid, $10 host ($7 is the held source, heldWorkerSource). Null for a resident consumer. */
   leaseHolder: { lockPrefix: string; pid: number; host: string } | null;
 }
 
@@ -302,7 +315,7 @@ export function claimHeadText(priority: boolean | null | undefined, leaseHolder:
 /** The FIFO head read's text and parameters for one spec (plan tests run EXPLAIN on exactly this). */
 export function claimHeadStatement(spec: ClaimHeadSpec): { sql: string; params: unknown[] } {
   const holder = spec.leaseHolder;
-  const params: unknown[] = [spec.hostId, spec.excludeRoots, spec.fifoRoots, spec.laneRoots, spec.nonce, JSON.stringify(spec.syncSeen)];
+  const params: unknown[] = [spec.hostId, spec.excludeRoots, spec.fifoRoots, spec.laneRoots, spec.nonce, JSON.stringify(spec.syncSeen), heldWorkerSource()];
   if (holder) params.push(holder.lockPrefix, holder.pid, holder.host);
   return { sql: claimHeadText(spec.priority, holder !== null), params };
 }
@@ -356,6 +369,7 @@ const LANE_HEAD = [
 `SELECT r.* FROM persistence_requests r
       JOIN persistence_worktrees w ON w.id=r.worktree_id
       WHERE r.worktree_id=$2::uuid AND r.state='queued' AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=now()) AND r.intent->>'lane'=$3 AND r.intent->>'group'=r.request_id::text
+        AND ($6::text IS NULL OR r.source_id <> $6::text)
         AND w.owner_host_id=$1::uuid AND w.state='active' AND NOT EXISTS (SELECT 1 FROM persistence_worktree_refreshes fence WHERE fence.worktree_id=r.worktree_id
         AND fence.state IN ('fenced','merged','recovery_required'))
         AND NOT EXISTS (SELECT 1 FROM persistence_effects blocked WHERE blocked.worktree_id=r.worktree_id AND blocked.recovery IS NOT NULL)
@@ -415,8 +429,9 @@ export function laneHeadText(priority: boolean | null | undefined): string {
   return `${LANE_HEAD[0]}${PRIORITY_SQL[priorityKey(priority)]}${LANE_HEAD[1]}`;
 }
 
+/** The lane head read's text and parameters; $6 is the held source (heldWorkerSource), or null. */
 export function laneHeadStatement(spec: LaneHeadSpec): { sql: string; params: unknown[] } {
-  return { sql: laneHeadText(spec.priority), params: [spec.hostId, spec.worktreeId, spec.run, spec.seenSequence, spec.nonce] };
+  return { sql: laneHeadText(spec.priority), params: [spec.hostId, spec.worktreeId, spec.run, spec.seenSequence, spec.nonce, heldWorkerSource()] };
 }
 
 export async function selectClaimableLaneHead<R = Record<string, unknown>>(exec: LegacyUnscopedRead, spec: LaneHeadSpec): Promise<R | null> {

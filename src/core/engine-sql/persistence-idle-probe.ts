@@ -11,10 +11,13 @@
  * most of the codebase) and test/persistence-journal-statements.test.ts pins the statement to the consumer's, value
  * for value.
  *
+ * A held source (`heldWorkerSource`) counts as no work where the consumer's own probe leaves it out: claimable writes
+ * (claimableWriteFragment), claimable effects and projection jobs. With no hold the statement has no such term.
+ *
  * `exec` is the engine itself or the consumer's reserved idle lane, so the probe reaches the connection it reached
  * before. Decisions stay with the caller: it reads `work` and moves its projection cursor.
  */
-import { claimableWriteFragment } from './persistence-claims.ts';
+import { claimableWriteFragment, heldWorkerSource } from './persistence-claims.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { projectionRetryReadyFragment, residentWindowCtesFragment } from './persistence-housekeeping.ts';
 
@@ -47,10 +50,12 @@ function abandonedFragment(before: string | null, effectsPaused: boolean): SqlFr
 }
 
 /** The queued, expired-claim and recovering effect work the probe counts; a consumer whose effects are paused counts none (GST-4895 post-import maintenance). */
-function effectsWorkFragment(host: string, paused: boolean): SqlFragment {
+function effectsWorkFragment(host: string, paused: boolean, held: string | null): SqlFragment {
   if (paused) return sqlFragment``;
+  const notHeld = held === null ? sqlFragment`` : sqlFragment`
+        AND COALESCE(e.source_id,(SELECT origin.source_id FROM persistence_requests origin WHERE origin.id=e.request_id)) <> ${held}::text`;
   return sqlFragment`      OR EXISTS (SELECT 1 FROM persistence_effects e LEFT JOIN persistence_worktrees w ON w.id=e.worktree_id
-        WHERE (e.state='queued' OR e.state='running' AND e.claim_expires_at<now()) AND e.next_attempt_at<=now()
+        WHERE (e.state='queued' OR e.state='running' AND e.claim_expires_at<now()) AND e.next_attempt_at<=now()${notHeld}
         AND (e.worktree_id IS NULL OR w.owner_host_id=${host}::uuid) AND (e.worktree_id IS NULL OR ${trustedSql(EFFECT_FENCE_CLEAR_SQL)}) AND e.recovery IS NULL
         AND NOT EXISTS (SELECT 1 FROM persistence_effects blocked WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM persistence_requests blocked WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
@@ -92,9 +97,11 @@ export interface IdleProbeRow {
 /** The idle probe statement and its bound values for one tick. */
 export function idleProbeStatement(spec: IdleProbeSpec): { sql: string; params: unknown[] } {
   const host = spec.hostId;
-  const fragment = sqlFragment`WITH ${residentWindowCtesFragment(spec.cursor, true)},
+  const held = heldWorkerSource();
+  const sourceNotHeld = held === null ? sqlFragment`` : sqlFragment` AND s.id <> ${held}::text`;
+  const fragment = sqlFragment`WITH ${residentWindowCtesFragment(spec.cursor, true, held)},
     pwork AS (SELECT EXISTS (SELECT 1 FROM (SELECT source_incarnation,slug FROM recent UNION ALL SELECT source_incarnation,slug FROM win) j
-      CROSS JOIN LATERAL (SELECT s.id FROM sources s WHERE s.incarnation=j.source_incarnation AND NOT s.archived OFFSET 0) s
+      CROSS JOIN LATERAL (SELECT s.id FROM sources s WHERE s.incarnation=j.source_incarnation AND NOT s.archived${sourceNotHeld} OFFSET 0) s
       CROSS JOIN LATERAL (SELECT 1 FROM (SELECT p.id FROM pages p WHERE p.source_id=s.id AND p.slug=j.slug OFFSET 0) k
         JOIN pages p ON p.id=k.id WHERE p.deleted_at IS NULL AND p.page_kind IN ('markdown','code')) p) AS found)
     SELECT (SELECT found FROM pwork) AS projection_work,
@@ -108,11 +115,11 @@ export function idleProbeStatement(spec: IdleProbeSpec): { sql: string; params: 
       OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.state='running' AND r.recovery IS NULL
         AND r.publication_started=false AND r.claim_expires_at<now()
         AND (r.worktree_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktrees w WHERE w.id=r.worktree_id AND w.owner_host_id=${host}::uuid)))
-${effectsWorkFragment(host, spec.effectsPaused)}
+${effectsWorkFragment(host, spec.effectsPaused, held)}
       OR (SELECT found FROM pwork)
       OR EXISTS (SELECT 1 FROM page_projection_jobs j JOIN sources s ON s.incarnation=j.source_incarnation AND NOT s.archived
         JOIN pages p ON p.source_id=s.id AND p.slug=j.slug AND p.deleted_at IS NULL AND p.body_storage='segmented'
-        WHERE ${projectionRetryReadyFragment()})
+        WHERE ${projectionRetryReadyFragment()}${sourceNotHeld})
       OR EXISTS (SELECT 1 FROM persistence_topology_changes c
         JOIN persistence_worktrees w ON w.id=(c.recovery->>'worktreeId')::uuid
         WHERE c.recovery IS NOT NULL AND w.owner_host_id=${host}::uuid AND NOT (c.id::text=ANY(${spec.retryingTopologies}::text[])))

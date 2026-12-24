@@ -72,6 +72,7 @@ import { ensureWellFormed } from '../text-safe.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { authorizeStoredRequest, authorizeWrite } from '../persistence/authority.ts';
 import { digest, jsonBytes } from '../persistence/digest.ts';
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from '../persistence/protected-binder-pages.ts';
 import { receiptReservation } from '../persistence/receipt-bytes.ts';
 import { getWriteRequestById, intentDigest } from '../persistence/journal.ts';
 import { journalLimitKey, oneYearCapacity, readJournalLimits } from '../persistence/limits.ts';
@@ -688,7 +689,7 @@ export async function checkStagedWriteGate(
   let blocked = false;
   const keptPrivateFacts: string[] = [];
   for (const row of resolved) {
-    if (OUTCOME_SOURCES.has(row.source)) continue;
+    if (OUTCOME_SOURCES.has(row.source) || (row.entity_slug && isProtectedBinderPage(row.entity_slug))) continue;
     const decision = decideFactWrite(row, {
       sourceId,
       slug,
@@ -732,7 +733,7 @@ export async function narrowStagedPrivateFacts(
 }
 
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
-  opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean }> {
+  opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; protected_skipped?: number; gate_blocked?: boolean }> {
   // GST-5200: resolve carried free relinks/promotes ONCE under the page lock BEFORE write-gate and capture dedup,
   // scoped strictly to rows being retired so an append never copies an active relink from another window and the
   // exact entity resolved here is what gets inserted (no second contradictory pass inside insertConversationFacts).
@@ -766,11 +767,15 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   rows = await inheritRelinkedEntities(tx, sourceId, slug, rows, { activeScope });
   const derivation = await conversationDerivation(tx, sourceId, slug);
   const cfg = await derivedGateConfig(tx);
-  const gated = rows.map((row, index) => ({ row, index, decision: OUTCOME_SOURCES.has(row.source) ? null : decideFactWrite(row,
-    { sourceId, slug, payload: conversationGatePayload(row), input: derivedGateInput(derivation.trust, opts.requestId), cfg }) }));
+  // LGV ruling 2026-11-24: no fact about a protected Binder page is stored or held, whichever batch carries it (a stored
+  // batch, a merge or a relink can still name one here).
+  const gated = rows.map((row, index) => ({ row, index })).filter(({ row }) => !row.entity_slug || !isProtectedBinderPage(row.entity_slug))
+    .map(({ row, index }) => ({ row, index, decision: OUTCOME_SOURCES.has(row.source) ? null : decideFactWrite(row,
+      { sourceId, slug, payload: conversationGatePayload(row), input: derivedGateInput(derivation.trust, opts.requestId), cfg }) }));
+  const protectedSkipped = rows.length - gated.length;
   for (const { decision } of gated) if (decision && decision.action !== 'insert') await applyGateDecision(tx, decision, { table: 'facts', sourceId }, async () => null);
   const kept = gated.filter(({ decision }) => decision?.action !== 'hold' && decision?.action !== 'reject');
-  const gateBlocked = kept.length < rows.length;
+  const gateBlocked = kept.length < gated.length;
   const effectiveGateBlocked = gateBlocked || opts.priorGateBlocked === true || segments?.prior_gate_blocked === true;
   const hasActive = (await countConversationFacts(tx, sourceId, slug)) > 0;
   const holdRetainsPriorSegments = !!segments && (segments.relink_carry_all === true || segments.dedup_same_page === true || opts.priorGateBlocked === true || segments.prior_gate_blocked === true);
@@ -822,7 +827,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   if (stored.some(({ row }) => row.source === TERMINAL_AUDIT_SOURCE)) await recordReextractMemo(tx, sourceId, slug); // #6764
   // Every committed publication starts the page's next generation, also one that changed no fact row.
   await bumpConversationPublicationSeq(tx, sourceId, slug);
-  return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: duplicates, purged_skipped: purged.size, ...(gateBlocked ? { gate_blocked: true } : {}) };
+  return { deleted, facts_inserted: stored.filter(({ row }) => !OUTCOME_SOURCES.has(row.source)).length, duplicates_skipped: duplicates, purged_skipped: purged.size, ...(protectedSkipped ? { protected_skipped: protectedSkipped } : {}), ...(gateBlocked ? { gate_blocked: true } : {}) };
 }
 
 /**
@@ -1317,6 +1322,13 @@ export function notePurgedSkips(counters: { facts_skipped_purged?: number }, slu
   if (!skipped) return;
   counters.facts_skipped_purged = (counters.facts_skipped_purged ?? 0) + skipped;
   log(`${slug}: left out ${skipped} extracted fact(s) that match a purge tombstone (#7438)`);
+}
+
+/** Counts and reports the extracted facts left out because their entity is a protected Binder page. */
+export function noteProtectedSkips(counters: { facts_skipped_protected?: number }, slug: string, skipped: number): void {
+  if (!skipped) return;
+  counters.facts_skipped_protected = (counters.facts_skipped_protected ?? 0) + skipped;
+  log(`${slug}: left out ${skipped} extracted fact(s) about a protected Binder page (${PROTECTED_BINDER_SKIP})`);
 }
 
 /** Books one member's committed-batch result into the run's counters. */

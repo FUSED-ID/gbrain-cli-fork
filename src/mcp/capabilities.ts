@@ -1,5 +1,5 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { ListResourcesRequestSchema, ReadResourceRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import { ListResourceTemplatesRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type { SkillResources } from './skill-resources.ts';
 
 export const CAPABILITIES_URI = 'gbrain://capabilities';
@@ -32,6 +32,10 @@ export function mcpAdministrationGuidance(mcpUrl?: string) {
 
 /** Resources keep orientation available even on the exact seven-tool surface. */
 export function installCapabilitiesResource(server: Server, describe: () => unknown | Promise<unknown>, skills?: SkillResources) {
+  // Clients probe resources/templates/list on connect. Without a handler the
+  // SDK answers -32601 Method not found, which surfaces as a client warning on
+  // every session start. gbrain publishes no URI templates, so answer empty.
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
   server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [
     { uri: CAPABILITIES_URI, name: 'GBrain capabilities', description: 'Effective permissions and setup readiness for this connection.', mimeType: 'application/json' },
     ...(await skills?.list() ?? []),

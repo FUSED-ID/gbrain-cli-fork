@@ -12,6 +12,7 @@ import { ALLOWED_TYPES, conversationFactsEligibleSql, pageTypesForAllowed, isCon
 import { checkError } from '../check-fix.ts';
 import { PASS_FLOOR_THRESHOLD, PASS_MEAN_THRESHOLD } from '../../../core/cross-modal-eval/aggregate.ts';
 import { CHUNK_FTS_NON_MODE_CONFIG_KEYS } from '../../../core/search/chunk-fts-config.ts';
+import { isProtectedBinderPage, protectedSlugExclusionSql, protectedSlugSqlPatterns } from '../../../core/persistence/protected-binder-pages.ts';
 import { VECTOR_BOUNDED_FALLBACK_KEY } from '../../../core/search/vector-fallback-admission.ts';
 
 /**
@@ -693,6 +694,7 @@ export async function computeConversationFactsBacklogCheck(
            AND ${cronExcludedPageSql('p', '$2', '$3')}
            AND COALESCE(BTRIM(p.frontmatter->>'raw_transcript'), '') = ''
            AND p.content_hash IS NOT NULL
+           ${protectedSlugExclusionSql('p.slug', 4)}
          GROUP BY p.source_id, p.slug
        )
        SELECT
@@ -700,7 +702,7 @@ export async function computeConversationFactsBacklogCheck(
          COALESCE(SUM(completed), 0) AS completed,
          COALESCE(SUM(CASE WHEN completed = 0 THEN non_extractable ELSE 0 END), 0) AS non_extractable
        FROM outcomes`,
-      [concreteTypes, excludeCron, allowCronJobs],
+      [concreteTypes, excludeCron, allowCronJobs, protectedSlugSqlPatterns()], // the extractor never reads a protected Binder page, so it is not backlog
     );
 
     let backlog = Number(rows[0]?.backlog ?? 0);
@@ -722,8 +724,9 @@ export async function computeConversationFactsBacklogCheck(
             COALESCE(BTRIM(frontmatter->>'raw_transcript'), '') <> ''
             OR content_hash IS NULL
           )
+          ${protectedSlugExclusionSql('slug', 2)}
         ORDER BY source_id`,
-      [concreteTypes],
+      [concreteTypes, protectedSlugSqlPatterns()],
     );
     for (const { source_id: sourceId } of verifierSources) {
       for (const type of concreteTypes) {
@@ -738,7 +741,7 @@ export async function computeConversationFactsBacklogCheck(
           });
           if (batch.length === 0) break;
           const verifyInProcess = batch.filter((page) => {
-            if (!isConversationFactsEligiblePage(page, concreteTypes, strict)) return false;
+            if (!isConversationFactsEligiblePage(page, concreteTypes, strict) || isProtectedBinderPage(page.slug)) return false;
             const raw = page.frontmatter?.raw_transcript;
             return (typeof raw === 'string' && raw.trim().length > 0) ||
               page.content_hash == null;

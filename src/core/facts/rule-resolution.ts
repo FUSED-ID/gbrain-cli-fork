@@ -22,6 +22,7 @@ import { readMemoryMomentEnvRaw } from '../memory-moment/contract-envelope.ts';
 import { opError } from '../ops/contract.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { currentWriteTrust, withTrustPromotion, withWriteTrust } from '../persistence/context.ts';
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from '../persistence/protected-binder-pages.ts';
 import { loadStandingRules } from '../rules/section.ts';
 import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { effectiveWriteTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
@@ -48,6 +49,7 @@ import {
   type SaveScopedCorrectionInput,
   type SaveScopedCorrectionResult,
 } from './rule-resolution-pure.ts';
+import { resolveSourceVisibility, tightenToStoredPage } from './visibility.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
 
 export * from './rule-resolution-pure.ts';
@@ -122,6 +124,16 @@ export async function purgeDerivedRuleState(
   };
 }
 
+/**
+ * The visibility a rule is stored with: the requested one after the source floor, then the floor of its entity page
+ * (its privacy and any folder rule). Typed reads only; an unread source or folder rule is private.
+ */
+export async function flooredRuleVisibility(engine: BrainEngine, sourceId: string, requested: FactVisibility, entitySlug: string | null): Promise<FactVisibility> {
+  const visibility = await resolveSourceVisibility(engine, sourceId, requested);
+  if (visibility === 'private' || !entitySlug) return visibility;
+  const page = (await engine.readPageSnapshot(entitySlug, { sourceId }))?.page;
+  return tightenToStoredPage(engine, sourceId, visibility, { slug: entitySlug, type: page?.type, frontmatter: page?.frontmatter });
+}
 
 /**
  * Persists a scoped rule/correction directly to `facts` with zero embeddings required.
@@ -137,6 +149,12 @@ export async function saveScopedCorrection(
   if (!claim) {
     throw opError('invalid_params', 'Scoped correction claim must be non-empty.', 'Pass a non-empty claim string.');
   }
+  // LGV ruling 2026-11-24: no fact row about a protected Binder page, named by the row or by the rule's scope.
+  const protectedEntity = [input.entity_slug, input.scope.entity_slug].find(slug => slug && isProtectedBinderPage(slug.trim()));
+  if (protectedEntity) {
+    throw opError('permission_denied', `${protectedEntity} is a protected Binder page; the rule was not saved.`,
+      'Edit the Binder page by hand, or save the rule without naming the page as its entity.', { detail: PROTECTED_BINDER_SKIP });
+  }
 
   const validFrom = toDateOrNull(input.valid_from, 'valid_from') ?? new Date();
   const validUntil = toDateOrNull(input.valid_until, 'valid_until');
@@ -147,7 +165,7 @@ export async function saveScopedCorrection(
       'Pass a valid_until timestamp later than valid_from.',
     );
   }
-  const visibility: FactVisibility = input.visibility ?? 'world';
+  const requested: FactVisibility = input.visibility ?? 'world';
   const trustTier: TrustTier = input.trust_tier ?? (input.owner_confirmed ? 'user_confirmed' : 'operator_curated');
   const channel = input.write_channel ?? (trustTier === 'user_confirmed' ? 'cli:correct' : 'mcp:remember');
   const lowerTo: TrustTier[] = [];
@@ -202,7 +220,10 @@ export async function saveScopedCorrection(
       quoted: input.quoted === true,
     });
 
-    const claimWithdrawn = await isFactWithdrawn(tx, sourceId, visibility, claim, input.entity_slug ?? null);
+    // P4: every check and the row below use the floored visibility; a claim withdrawn at the requested one stays refused too.
+    const visibility = await flooredRuleVisibility(tx, sourceId, requested, input.entity_slug ?? null);
+    const claimWithdrawn = await isFactWithdrawn(tx, sourceId, visibility, claim, input.entity_slug ?? null)
+      || (visibility !== requested && await isFactWithdrawn(tx, sourceId, requested, claim, input.entity_slug ?? null));
     if (claimWithdrawn) {
       throw opError(
         'invalid_params',
@@ -221,10 +242,12 @@ export async function saveScopedCorrection(
       if (!target) {
         throw opError('not_found', `No fact with id "${replacesId}" to replace.`, 'Pass an existing active fact id.');
       }
-      if (target.visibility !== visibility) {
+      // The caller's own word is compared as it was given; an unset one is the floored default. The new row only ever narrows.
+      const replaceAs = input.visibility ?? visibility;
+      if (target.visibility !== replaceAs) {
         throw opError(
           'invalid_params',
-          `replaces_visibility_mismatch: cannot replace a ${target.visibility} rule with a ${visibility} rule.`,
+          `replaces_visibility_mismatch: cannot replace a ${target.visibility} rule with a ${replaceAs} rule.`,
           'Match the target rule visibility when replacing.',
         );
       }

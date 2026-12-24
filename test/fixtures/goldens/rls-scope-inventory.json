@@ -80,23 +80,23 @@
       },
       "addTimelineEntriesBatch#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
       "addTimelineEntry#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -360,11 +360,13 @@
       },
       "createVersion#default": {
         "flagOffLanes": [
+          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
+          "pool",
           "tx",
           "tx>sp"
         ],
@@ -3309,25 +3311,32 @@
       },
       "restorePage#default": {
         "flagOffLanes": [
+          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
+          "pool",
           "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "default"
+        ]
       },
       "restorePage#sourceId": {
         "flagOffLanes": [
+          "pool",
           "tx"
         ],
         "flagOffOpensTransaction": true,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
           "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "revertToVersion#default": {
         "flagOffLanes": [
@@ -4033,12 +4042,12 @@
       },
       "upsertEventProjection#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -4066,7 +4075,7 @@
       }
     },
     "static": {
-      "callSites": 42,
+      "callSites": 43,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
@@ -4100,6 +4109,7 @@
         "listStaleChunks": 1,
         "listStaleFrontmatterKeyPages": 1,
         "listStalePagesForExtraction": 1,
+        "ownerGuardBoundedRead": 1,
         "readEmbeddingStateCounts": 1,
         "readPageSnapshot": 1,
         "readPageSnapshotsBatch": 1,
@@ -4751,6 +4761,7 @@
         "openPageEmbeddingHold": "none",
         "openWakeWatch": "none",
         "ownRawRead": "none",
+        "ownerGuardBoundedRead": "direct",
         "ownerOnlyMarkTriggers": "none",
         "ownsSchemaTables": "none",
         "pageAwaitsRederive": "none",
@@ -5107,7 +5118,7 @@
         "resolveTake": "none",
         "restampAccessWindow": "none",
         "restoreFactPreimage": "none",
-        "restorePage": "none",
+        "restorePage": "via:getPage",
         "restorePageDeletedAt": "none",
         "restorePageUpdatedAt": "none",
         "retireSegmentDerivations": "none",

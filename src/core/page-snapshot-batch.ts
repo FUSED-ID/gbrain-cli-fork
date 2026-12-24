@@ -28,15 +28,27 @@
  * Postgres can bind the batch's sources for RLS (`engine.readPageSnapshotsBatch`).
  */
 import { fenceClaimHashes, overlayWithdrawalBody } from './facts/withdrawal-overlay.ts';
-import { mergeResolvedWithdrawals, parseGlobalMarker, readPageSnapshot } from './page-state/snapshot.ts';
+import { mergeResolvedWithdrawals, pageContractsWorld, parseGlobalMarker, readPageSnapshot } from './page-state/snapshot.ts';
 import type { GlobalPurgeMarker, PageSnapshot, PageWithdrawal } from './page-state/types.ts';
 import { REVISION_BACKFILL_PENDING } from './page-state/types.ts';
 import type { ReadQuery } from './search/read-enrichment.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import { pageHasMarkedTakeSql } from './eligibility/sql.ts';
+import type { Page } from './types.ts';
 import { rowToPage } from './utils.ts';
 
 export const PAGE_SNAPSHOT_BATCH_MAX_BYTES = 32 * 1024 * 1024;
+
+/** Columns an identity check loads: the page's own names, no page body or withdrawal ledger. */
+export const PAGE_SNAPSHOT_IDENTITY_COLUMNS = ['id', 'source_id', 'slug', 'type', 'title', 'frontmatter', 'deleted_at'] as const;
+
+export interface PageSnapshotBatchOptions {
+  maxBytes?: number;
+  includeDeleted?: boolean;
+  absentIsNull?: boolean;
+  /** Load `PAGE_SNAPSHOT_IDENTITY_COLUMNS` only. The statement answers every ref; it does not read bodies. */
+  identityOnly?: boolean;
+}
 
 export const pageSnapshotKey = (sourceId: string, slug: string) => `${sourceId}\u0000${slug}`;
 
@@ -68,13 +80,47 @@ async function resolveBatchGlobalRows(
   return out;
 }
 
+function identityPageSnapshot(row: Record<string, unknown>): PageSnapshot {
+  const page: Page = {
+    id: Number(row.id),
+    slug: String(row.slug),
+    type: String(row.type ?? ''),
+    title: row.title == null ? '' : String(row.title),
+    compiled_truth: '',
+    timeline: '',
+    frontmatter: (typeof row.frontmatter === 'string' ? JSON.parse(row.frontmatter) : row.frontmatter ?? {}) as Page['frontmatter'],
+    created_at: new Date(0),
+    updated_at: new Date(0),
+    source_id: String(row.source_id),
+    deleted_at: row.deleted_at == null ? null : new Date(String(row.deleted_at)),
+  };
+  return { page, tags: [], revision: REVISION_BACKFILL_PENDING, sourceIncarnation: '', withdrawals: [] };
+}
+
 export async function readPageSnapshotsBatch(
   query: ReadQuery,
   refs: ReadonlyArray<{ slug: string; sourceId: string }>,
-  opts: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean } = {},
+  opts: PageSnapshotBatchOptions = {},
 ): Promise<PageSnapshotBatch> {
   const snapshots = new Map<string, PageSnapshot>();
   if (!refs.length) return { snapshots, covered: 0 };
+  if (opts.identityOnly) {
+    const columns = PAGE_SNAPSHOT_IDENTITY_COLUMNS.map(column => `p.${column}`).join(', ');
+    const rows = await query<Record<string, unknown>>(`WITH wanted AS (
+    SELECT v.slug AS batch_slug, v.source_id AS batch_source_id, v.n AS batch_n
+    FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS v(slug, source_id, n)
+  )
+  SELECT w.batch_n, w.batch_slug, w.batch_source_id, ${columns}
+  FROM wanted w
+  LEFT JOIN pages p ON p.slug = w.batch_slug AND p.source_id = w.batch_source_id AND ($3::boolean OR p.deleted_at IS NULL)
+  ORDER BY w.batch_n`,
+    [refs.map(r => r.slug), refs.map(r => r.sourceId), opts.includeDeleted === true]);
+    for (const row of rows) {
+      if (row.id == null) continue;
+      snapshots.set(pageSnapshotKey(String(row.source_id), String(row.slug)), identityPageSnapshot(row));
+    }
+    return { snapshots, covered: rows.length };
+  }
   const rows = await query<Record<string, unknown>>(`WITH wanted AS (
     SELECT v.slug AS batch_slug, v.source_id AS batch_source_id, v.n AS batch_n, p.id AS batch_page_id,
       COALESCE(sum(octet_length(p.compiled_truth) + COALESCE(octet_length(p.timeline), 0))
@@ -93,6 +139,7 @@ export async function readPageSnapshotsBatch(
     FROM (SELECT DISTINCT source_id FROM chosen WHERE id IS NOT NULL) s
   ) SELECT p.*,
     (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
+    (SELECT s.config FROM sources s WHERE s.id=p.source_id) AS source_config,
     COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
     wd.snapshot_withdrawals, sm.snapshot_global_withdrawals, sm.snapshot_global_purges,
     CASE WHEN strpos(COALESCE(p.compiled_truth, ''), 'gbrain:facts:begin') > 0
@@ -172,8 +219,9 @@ export async function readPageSnapshotsBatch(
     const pageGlobalP = hashes ? (resolvedPurgesBySource.get(page.source_id) ?? []).filter(w => hashes.has(w.fact_hash)) : [];
     const withdrawals = mergeResolvedWithdrawals(row.snapshot_withdrawals as PageWithdrawal[], pageGlobalW, pageGlobalP);
     if (!isSegmentedPage(page)) {
-      page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), withdrawals);
-      page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), withdrawals);
+      const contracts = withdrawals.length ? pageContractsWorld(page, row.source_config) : true;
+      page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), withdrawals, contracts);
+      page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), withdrawals, contracts);
     }
     snapshots.set(key, { page, tags: row.snapshot_tags as string[], revision: row.knowledge_revision == null ? REVISION_BACKFILL_PENDING : String(row.knowledge_revision),
       sourceIncarnation: String(row.source_incarnation), withdrawals, ...(globalPurges.count > 0 ? { globalPurges } : {}),

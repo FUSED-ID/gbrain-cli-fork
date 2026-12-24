@@ -5,7 +5,7 @@ import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
-import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { derivationPrivateSql, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
 import { createPageVersion } from '../page-state/versions.ts';
@@ -231,21 +231,63 @@ export async function recordFactWithdrawal(
 // Index Cond) rather than an OR Join Filter over every (claim, withdrawal) pair.
 const FINGERPRINTED_CLAIMS = 'SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1';
 
+/**
+ * Whether P4 stores a world cell of this source and page as private: the same source and page predicates as
+ * sourceFloor and pageFloor, inside the statement that uses them. Built per call so derivationPrivateSql sees the
+ * current honor-aliases setting. $1 is the source, $3 is the page slug (also the withdrawal subject), bound only when
+ * there is one: no slug matches no page. A missing, archived or non-federated source tightens to private; a missing
+ * page does not tighten.
+ */
+function flooredClaimSql(subject: string | null): string {
+  const federated = `EXISTS (
+          SELECT 1 FROM sources s
+          WHERE s.id = $1 AND s.archived IS NOT TRUE
+            AND s.config->'federated' = 'true'::jsonb
+        )`;
+  if (subject === null) return `NOT ${federated}`;
+  return `(NOT ${federated} OR EXISTS (
+          SELECT 1 FROM (
+            SELECT type, frontmatter, source_id, slug, folder_rule_ids FROM pages
+            WHERE source_id = $1 AND slug = $3::text AND deleted_at IS NULL
+            ORDER BY id DESC LIMIT 1
+          ) pf
+          WHERE ${derivationPrivateSql('pf')}
+        ))`;
+}
+
+/**
+ * The `keys` CTE over `incoming`. A cell is matched as written and as P4 stores it (floored by source and page), so a
+ * withdrawal recorded at the stored visibility still strikes a row whose fence cell says otherwise. Only a world cell
+ * can be floored, and only to private, so it adds one more key; a batch without one reads no source or page.
+ */
+function claimKeysSql(claims: readonly { visibility?: string | null }[], subject: string | null, rowNum: '' | 'row_num, '): string {
+  const cells = `SELECT ${rowNum}visibility, fp AS fact_hash FROM incoming
+      UNION ALL
+      SELECT ${rowNum}visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp`;
+  if (!claims.some(claim => claim.visibility === 'world')) return `keys AS (
+      ${cells}
+    )`;
+  return `cells AS (
+      ${cells}
+    ),
+    keys AS (
+      SELECT ${rowNum}visibility, fact_hash FROM cells
+      UNION ALL
+      SELECT ${rowNum}'private' AS visibility, fact_hash FROM cells WHERE visibility = 'world' AND ${flooredClaimSql(subject)}
+    )`;
+}
+
 async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: string, bodies: readonly string[], subject: string | null): Promise<boolean> {
   const subjectClause = subject !== null ? " AND subject = ANY(ARRAY['*', $3::text])" : '';
-  const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
+  for (const batch of withdrawalMatchBatches(bodies.flatMap(ambiguousFenceClaims))) {
+    const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
       FROM jsonb_to_recordset($2::text::jsonb) i(claim text,visibility text)),
-    keys AS (
-      SELECT visibility, fp AS fact_hash FROM incoming
-      UNION ALL
-      SELECT visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
-    )
+    ${claimKeysSql(batch, subject, '')}
     SELECT 1 FROM keys
     JOIN (SELECT visibility, fact_hash FROM fact_withdrawals WHERE source_id=$1${subjectClause}
       UNION ALL SELECT visibility, fact_hash FROM fact_purges WHERE source_id=$1${subjectClause}) w
       ON w.fact_hash = keys.fact_hash
       AND (keys.visibility IS NULL OR w.visibility = keys.visibility) LIMIT 1`;
-  for (const batch of withdrawalMatchBatches(bodies.flatMap(ambiguousFenceClaims))) {
     const params = subject !== null ? [sourceId, JSON.stringify(batch), subject] : [sourceId, JSON.stringify(batch)];
     const rows = await engine.executeRaw(sql, params);
     if (rows.length) return true;
@@ -256,18 +298,14 @@ async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: st
 async function withdrawalDates(engine: BrainEngine, sourceId: string, facts: readonly ParsedFact[], subject: string | null): Promise<Map<number,string>> {
   const dates = new Map<number, string>();
   const subjectClause = subject !== null ? " AND w.subject = ANY(ARRAY['*', $3::text])" : '';
-  const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
+  for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
+    const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
       FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text)),
-    keys AS (
-      SELECT row_num, visibility, fp AS fact_hash FROM incoming
-      UNION ALL
-      SELECT row_num, visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
-    )
+    ${claimKeysSql(batch, subject, 'row_num, ')}
     SELECT keys.row_num, min(w.withdrawn_at)::text AS withdrawn_at FROM keys
     JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=keys.visibility
       AND w.fact_hash=keys.fact_hash${subjectClause}
     GROUP BY keys.row_num`;
-  for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
     const params = subject !== null ? [sourceId, JSON.stringify(batch), subject] : [sourceId, JSON.stringify(batch)];
     const rows = await engine.executeRaw<{ row_num: number; withdrawn_at: string }>(sql, params);
     for (const row of rows) dates.set(row.row_num, new Date(row.withdrawn_at).toISOString().slice(0,10));

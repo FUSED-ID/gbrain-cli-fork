@@ -118,7 +118,7 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
 
   beforeAll(async () => {
     ({ engine, close } = await isolatedSharedSkillsEngine(databaseUrl));
-    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SOURCE]);
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`, [SOURCE]);
 
     await engine.executeRaw(
       `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash, withdrawn_at)

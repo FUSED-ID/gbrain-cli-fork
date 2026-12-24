@@ -38,6 +38,7 @@ beforeAll(async () => {
   sourceId = await newSource(engine);
   // The facts block (on by default) takes every budgeted query; this suite tests the arm it replaces.
   await engine.setConfig(QUERY_FACTS_BLOCK_KEY, 'false');
+  await engine.executeRaw(`UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{"federated":true,"facts_visibility":"world"}'::jsonb WHERE id = $1`, [sourceId]);
   for (let i = 0; i < 6; i++) {
     await putPage(engine, sourceId, `conversations/chat-${i}`, page('conversation', `chat ${i}`, `**User:** Notes on Forge part ${i}. By the way, the Forge offsite is booked in Santa Fe.\n\n**Assistant:** Noted.`, `date: 2025-07-0${i + 1}\n`));
   }

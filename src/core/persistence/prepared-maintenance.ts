@@ -1,3 +1,4 @@
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP, protectedPageOverride, sanitizeOverrideText, withProtectedPageOverride, type ProtectedPageOverride } from './protected-binder-pages.ts';
 import { realpathSync } from 'node:fs';
 import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -192,6 +193,21 @@ function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, 
   });
 }
 
+/**
+ * The Binder admission of one maintenance write (LGV ruling 2026-11-24): a protected Binder page is refused unless an
+ * operator override is given, and an override it admits is logged with its operator and reason. The two repairs that
+ * submit no maintenance request (an unmanaged ghost retirement, segmented-mirror) call it themselves.
+ */
+export function assertProtectedPageAdmitted(slug: string, sourceId: string, override: ProtectedPageOverride | null, request: string): void {
+  if (!isProtectedBinderPage(slug)) return;
+  if (!override) {
+    throw opError('permission_denied', `Page ${slug} is a protected Binder page; maintenance writes to it are refused.`,
+      `Maintenance submitted nothing for ${slug} in '${sourceId}'. Binder pages are edited by hand only. An operator who must repair one reruns the repair with --protected-page-override "<reason>" (gbrain repair ghost-pages or segmented-mirror); the operator is the authenticated writer.`,
+      { detail: PROTECTED_BINDER_SKIP });
+  }
+  console.error(`[binder-guard] operator override admitted ${request} on protected page ${slug} in '${sourceId}' (operator=${sanitizeOverrideText(override.operator)}, reason=${sanitizeOverrideText(override.reason)})`);
+}
+
 /** Every check a maintenance request passes before it is journaled: the authorized prior request with its id (a replay), or the admission to submit. */
 async function prepareMaintenanceAdmission(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
   intent: Record<string, unknown>, requestId: string, file: boolean): Promise<{ prior: WriteRequest } | { admission: WriteAdmission }> {
@@ -202,6 +218,9 @@ async function prepareMaintenanceAdmission(engine: BrainEngine, authority: Maint
     assertReplayIntent(prior, intentDigest({ operation: 'submit_job', sourceId: authority.writer.sourceId, slug, callerIntent: intent }));
     return { prior };
   }
+  // LGV ruling 2026-11-24: a new maintenance (worker) write never touches a protected Binder page, unless the
+  // request carries a named operator override. A replay of an earlier request (above) only returns its receipt.
+  assertProtectedPageAdmitted(slug, authority.writer.sourceId, protectedPageOverride(intent), `maintenance request ${requestId}`);
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: authority.writer.sourceId, includeDeleted: true });
   // A deleted-page intent (extract_facts expiring a soft-deleted page's facts) admits only a page that is still soft-deleted.
   if (intent.deleted_page === true && !snapshot?.page.deleted_at) {
@@ -288,6 +307,8 @@ export interface MaintenanceEventProjection { depth_slug: string; date: string; 
  * `labelEdit` (GST-2468): the label keys the write sets or removes; the canonical file keeps its bytes except those lines (page-prepare.ts labelEditFile).
  */
 type MaintenancePageOptions = { requestId?: string; expectedRevision: string | null; file?: boolean;
+  /** LGV ruling 2026-11-24: a named operator override for one write to a protected Binder page. */
+  protectedPageOverride?: ProtectedPageOverride;
   eventProjection?: MaintenanceEventProjection; derivation?: DerivationDeclaration; keepTrust?: true; labelEdit?: LabelEdit;
   /** #8194: with keepTrust, the fence rows `gbrain repair open-facts` opens in place (repair/open-facts.ts openFactsPublication). */
   openFacts?: Array<{ id: number; row_num: number | null; fact_md5: string }>;
@@ -302,9 +323,10 @@ function maintenancePageRequest(authority: MaintenanceAuthority, slug: string, c
   const members = options.rebuildMembers ? { rebuild_members: options.rebuildMembers } : {};
   const keep = { ...(options.keepTrust ? { keep_trust: true } : {}), ...(options.labelEdit ? { label_edit: options.labelEdit } : {}),
     ...(options.keepTrust && options.openFacts ? { open_facts: options.openFacts } : {}) };
-  return { intent: { kind: 'managed_maintenance_page', content, expected_revision: options.expectedRevision, ...projection, ...derivation, ...grouped, ...members, ...keep },
+  const override = options.protectedPageOverride ? withProtectedPageOverride({}, options.protectedPageOverride) : {};
+  return { intent: { kind: 'managed_maintenance_page', content, expected_revision: options.expectedRevision, ...projection, ...derivation, ...grouped, ...members, ...keep, ...override },
     requestId: options.requestId ?? maintenanceRequestId({ authority: authority.writer, slug, content, revision: options.expectedRevision, file: options.file ?? true,
-      ...projection, ...derivation, ...grouped, ...members, ...keep }) };
+      ...projection, ...derivation, ...grouped, ...members, ...keep, ...override }) };
 }
 
 /** `derivation` (#5575 I2): the deriver's taint declaration; the page and its edges are stamped from it at publication. */
@@ -811,6 +833,13 @@ export async function prepareMaintenanceMutation(engine: BrainEngine, row: Write
 async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   if (row.authority.remote) throw trustedCliRequired('Remote maintenance publication is not supported.');
   enterClaimStep(clock, 'maintenance_dispatch');
+  // LGV ruling 2026-11-24, apply side: a request admitted before the guard (or by a peer without it) settles as
+  // skipped protected_binder_page and writes nothing, unless it carries a named operator override.
+  if (isProtectedBinderPage(row.slug) && !protectedPageOverride(row.intent)) {
+    const current = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+    return { observedRevision: current?.revision ?? null, noop: true,
+      apply: async () => ({ status: 'skipped', reason: PROTECTED_BINDER_SKIP, skipped: PROTECTED_BINDER_SKIP, noop: true }) };
+  }
   if (row.intent?.kind === 'managed_maintenance_restore_extractor_facts') return (await import('../repair/extractor-facts.ts')).prepareExtractorFactsRestore(engine, row);
   if (row.intent?.kind === 'managed_maintenance_restore_unwithdrawn_facts') return (await import('../repair/unwithdrawn-facts.ts')).prepareUnwithdrawnFactsRestore(engine, row);
   if (row.intent?.kind === 'managed_maintenance_expire_purged_page_facts') return (await import('../repair/purged-page-facts.ts')).preparePurgedPageFactsExpiry(engine, row);
@@ -855,6 +884,8 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
       ? (await import('../repair/open-facts.ts')).openFactsPublication(row, kept) : kept;
     const projection = row.intent.event_projection as MaintenanceEventProjection | undefined;
     if (!projection) return prepared;
+    // LGV ruling 2026-11-24: no timeline row is projected onto a protected Binder depth page.
+    if (isProtectedBinderPage(projection.depth_slug) && !protectedPageOverride(row.intent)) return prepared;
     // #5523: the event page and its depth-page timeline row commit together in
     // the coordinator's source-scoped transaction; a missing depth page
     // projects nothing, exactly like the legacy writer.

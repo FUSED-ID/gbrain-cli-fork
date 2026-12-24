@@ -18,6 +18,7 @@
  *   - parsed is non-null
  *   - slug does NOT start with `wiki/agents/` (subagent scratch is its
  *     own world; not user-meaningful for hot memory)
+ *   - slug is NOT a protected Binder page (LGV ruling 2026-11-24)
  *   - frontmatter.dream_generated is NOT `true` (anti-loop: never extract
  *     from dream-generated pages — they're already a digest)
  *   - frontmatter.facts_backstop is NOT off (`false`, `0`, `no`, `off`; #6232):
@@ -42,6 +43,7 @@
  */
 
 import { isQuarantined } from '../quarantine.ts';
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from '../persistence/protected-binder-pages.ts';
 import type { PageType } from '../types.ts';
 import { ALLOWED_TYPES, isFrontmatterFlagOff, pageTypesForAllowed } from './conversation-types.ts';
 
@@ -107,6 +109,7 @@ export function isFactsBackstopEligible(
 ): EligibilityResult {
   if (!parsed) return { ok: false, reason: 'no_parsed_page' };
   if (slug.startsWith('wiki/agents/')) return { ok: false, reason: 'subagent_namespace' };
+  if (isProtectedBinderPage(slug)) return { ok: false, reason: PROTECTED_BINDER_SKIP };
   // #6259: the content-quality gate hid this page as junk; its text must not become facts.
   if (isQuarantined(parsed.frontmatter)) return { ok: false, reason: 'quarantined' };
   if (parsed.frontmatter && parsed.frontmatter.dream_generated === true) {

@@ -41,6 +41,7 @@ import { derivationWriteTrust, newHoldingPageFrontmatter } from '../trust/page-w
 import { minTrust, type TaintInput, type WriteTrust } from '../trust/tier.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
+import { floorFactRows } from '../engine-sql/facts.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 
 const requestFix = (row: WriteRequest): Action => row.principal_kind === 'local_cli'
@@ -308,10 +309,12 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       input: derivedGateInput(taint.trust, row.id), cfg: gateCfg! }) : undefined;
     if (gate && gate.action !== 'insert') { blocked.push(gate); continue; }
     const rowNum = fact.entity_slug !== null && !fallback(fact) || await holdable(fact) ? nextRow++ : undefined;
-    const filed = rowNum !== undefined && fact.valid_from == null && pageDate ? { ...fact, valid_from: pageDate } : fact;
+    // #1030: the fence cell must carry the same floored visibility the insert stores.
+    const flooredFact = rowNum === undefined ? fact : (await floorFactRows(engine, row.source_id, row.slug, [fact]))[0];
+    const filed = rowNum !== undefined && flooredFact.valid_from == null && pageDate ? { ...flooredFact, valid_from: pageDate } : flooredFact;
     // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
     if (rowNum !== undefined) refuseUnparsedRewrite(fenced, row.slug, row.source_id, () => fence.append({
-      rowNum, claim: fact.fact, kind: fact.kind, visibility: fact.visibility,
+      rowNum, claim: fact.fact, kind: fact.kind, visibility: flooredFact.visibility,
       confidence: fact.confidence ?? 1, notability: fact.notability ?? 'medium', source: fact.source, context: fact.context ?? undefined,
       validFrom: fact.valid_from ? formatFenceDate(fact.valid_from) : undefined, validUntil: fact.valid_until ? formatFenceDate(fact.valid_until) : undefined,
       claimMetric: fact.claim_metric ?? undefined, claimValue: fact.claim_value ?? undefined,

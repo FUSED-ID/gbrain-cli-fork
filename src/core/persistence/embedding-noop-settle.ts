@@ -23,6 +23,7 @@
  */
 import { trueUpRequests } from './receipt-true-up.ts';
 import type { BrainEngine } from '../engine.ts';
+import { heldWorkerSource } from '../engine-sql/persistence-claims.ts';
 import { OperationError } from '../ops/contract.ts';
 import { embeddingWriteTarget } from '../page-state/projections.ts';
 import { guardEffectSource } from './effect-recovery.ts';
@@ -56,7 +57,9 @@ export async function settleNoopEmbeddingEffects(engine: BrainEngine, hostId: st
   after?: NoopSettleCursor, limit = NOOP_SETTLE_BATCH): Promise<NoopSettlePass> {
   const { column } = await embeddingWriteTarget(engine);
   const expectedModel = embeddingCompletionModel(column, signature) ?? null;
-  const key = `${column.name}\0${expectedModel ?? ''}\0${signature}`;
+  // The probe and the window leave out the held source's effects; its name is in the key, so a pass after the hold ends starts over.
+  const heldSource = heldWorkerSource() ?? '';
+  const key = `${column.name}\0${expectedModel ?? ''}\0${signature}\0${heldSource}`;
   const from = after?.key === key ? after.through : '0';
   // A drain with nothing new to consider costs one indexed read and opens no transaction.
   // Ordered by id so a generic plan (a prepared statement past its first runs) still walks the primary key from `from`.

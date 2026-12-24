@@ -40,6 +40,7 @@ const siblingCanonical: typeof import('../mentions/siblings.ts').siblingCanonica
 import { isMissingSchemaObject, normalizeSlug } from '../utils.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
+import { normalizePageWriteSlug, resolveSlugNamespaceRewrites } from '../slug-namespace.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
 
@@ -201,10 +202,14 @@ export async function resolveEntitySlug(
   if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
+  const namespace = trimmed.split('/', 1)[0] ?? '';
+  const slugInput = ['person', 'people', 'company', 'companies'].includes(namespace)
+    ? normalizePageWriteSlug(trimmed, await resolveSlugNamespaceRewrites(engine))
+    : trimmed;
 
   // 1. Exact match on slug. If raw already looks like a slug (or matches
   //    a row exactly), use it.
-  const slugForm = exactSlugForm(trimmed);
+  const slugForm = exactSlugForm(slugInput);
   if (looksLikeSlug(slugForm)) {
     const exact = await tryExactSlug(engine, source_id, slugForm, ctx);
     if (exact) return exact.retired ? (await followRetirementWithCtx(engine, source_id, exact.slug, ctx))?.slug ?? fallbackSlugify(trimmed) : exact.slug;
@@ -248,7 +253,7 @@ export async function resolveEntitySlug(
   }
 
   // 4. Fallback: deterministic slugify.
-  return await accentedSlugFallback(engine, source_id, trimmed, ctx) ?? fallbackSlugify(trimmed);
+  return await accentedSlugFallback(engine, source_id, slugInput, ctx) ?? fallbackSlugify(slugInput);
 }
 
 /**

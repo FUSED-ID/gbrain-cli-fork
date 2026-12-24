@@ -253,6 +253,7 @@ src/commands/sources-harden.ts	execute_raw	5
 src/commands/sources-lifecycle.ts	execute_raw	1
 src/commands/sources-mirror.ts	execute_raw	2
 src/commands/sources-precedence.ts	execute_raw	1
+src/commands/sources-provision-private-routing.ts	execute_raw	2	fork merge 0.60.881.0: the private routing provision command
 src/commands/sources-pull-strategy.ts	execute_raw	1
 src/commands/sources-rebind.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the source row (incarnation, local_path, config, archived) to find its connector cursor
 src/commands/sources-reindex.ts	execute_raw	1
@@ -711,6 +712,7 @@ src/core/ops/skills-catalog.ts	execute_raw	2
 src/core/ops/storage-manifest.ts	execute_raw	2
 src/core/ops/tags.ts	execute_raw	1
 src/core/ops/takes.ts	execute_raw	1
+src/core/ops/timeline.ts	execute_raw	1	fork merge 0.60.881.0: the page owner lookup of the timeline private guard
 src/core/ops/trust.ts	execute_raw	1
 src/core/ops/valid-time-read.ts	execute_raw	6
 src/core/ops/wakeshift.ts	execute_raw	5
@@ -770,7 +772,7 @@ src/core/persistence/atom-preservation.ts	execute_raw	3	GST-6951: readTranscript
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10
-src/core/persistence/canonical-projections.ts	execute_raw	16
+src/core/persistence/canonical-projections.ts	execute_raw	17	fork merge 0.60.881.0: the owner check before a timeline projection write
 src/core/persistence/capacity-forecast.ts	execute_raw	1
 src/core/persistence/capacity-view.ts	execute_raw	1
 src/core/persistence/capture-scrub.ts	execute_raw	3	the page purge removes the purged page's copies from the Postgres write capture's side tables (they exist only while a shadow runs, with no migration): one catalog read for the tables and the role's privileges, then the delete and its gap rows; review pass 4 added the source removal sweep (the read of the source's captured page slugs, after the same privilege check)
@@ -955,7 +957,7 @@ src/core/persistence/sync-markers.ts	execute_raw	9
 src/core/persistence/sync-movement.ts	execute_raw	5
 src/core/persistence/sync-origin.ts	execute_raw	1
 src/core/persistence/sync-page-fault.ts	execute_raw	9
-src/core/persistence/sync-pass-apply.ts	execute_raw	3
+src/core/persistence/sync-pass-apply.ts	execute_raw	5	fork merge 0.60.881.0: the private source stamp timeouts and the revision count after a timed-out record write
 src/core/persistence/sync-pass-batch.ts	execute_raw	3
 src/core/persistence/sync-pass-carried.ts	execute_raw	2
 src/core/persistence/sync-pass-confirm.ts	execute_raw	8
@@ -977,7 +979,7 @@ src/core/persistence/sync-stop-class.ts	execute_raw	1
 src/core/persistence/sync-streamed.ts	execute_raw	1
 src/core/persistence/sync-tail-record.ts	execute_raw	3
 src/core/persistence/sync-tail.ts	execute_raw	2
-src/core/persistence/sync-waivers.ts	execute_raw	8
+src/core/persistence/sync-waivers.ts	execute_raw	9	fork merge 0.60.881.0: the private source stamp timeouts
 src/core/persistence/sync-window.ts	execute_raw	2
 src/core/persistence/takes-prepare.ts	execute_raw	9
 src/core/persistence/terminal-failures.ts	execute_raw	5
@@ -1002,6 +1004,7 @@ src/core/pglite-statements.ts	driver_call	1
 src/core/planner-stats.ts	execute_raw	14
 src/core/policy/store.ts	execute_raw	1	GST-3824 L1: the policy page revision author (pages.revision_principal_kind/id), which no engine read returns
 src/core/post-upgrade-reembed.ts	execute_raw	1
+src/core/private-source-routing.ts	execute_raw	4	fork merge 0.60.881.0: the private source inventory, its lock and the timeline owner reads
 src/core/published-works/import-archive.ts	execute_raw	2	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/published-works/linker.ts	execute_raw	4	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/published-works/lock.ts	execute_raw	4	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
@@ -1181,7 +1184,7 @@ src/core/source-delete.ts	execute_raw	2
 src/core/source-health.ts	execute_raw	6
 src/core/sources-load.ts	execute_raw	4
 src/core/sources-not-readable.ts	execute_raw	1
-src/core/sources-ops.ts	execute_raw	16	#9634, pre-ratchet: +1 is the INSERT that registers a database-only api source row (imessage); no typed engine method exists yet
+src/core/sources-ops.ts	execute_raw	18	fork merge 0.60.881.0: the fact and chunk counts a source removal confirms; #9634, pre-ratchet: +1 is the INSERT that registers a database-only api source row (imessage); no typed engine method exists yet
 src/core/spend-log.ts	sql_template	2
 src/core/sql-query.ts	execute_raw	2
 src/core/storage-manifest/adopt.ts	execute_raw	4

@@ -13,6 +13,7 @@ import { opError, type Operation, type OperationContext } from './contract.ts';
 import { opTransport } from './op-fix.ts';
 import { localFederatedScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { resolvePreferredPageSnapshot } from './get-page-twin.ts';
+import { enforcePrivatePageWrite } from '../private-source-routing.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { appliesRemoteReadPolicy, isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
@@ -23,6 +24,7 @@ import { unquoteTranscriptText } from '../search/transcript-quote.ts';
 import {
   enforceSubagentSlugFence,
   enforceClientSlugFence,
+  enforcePrivateWriteGuard,
 } from './context.ts';
 
 // --- Timeline ---
@@ -69,7 +71,24 @@ const add_timeline_entry: Operation = {
     enforceSubagentSlugFence(ctx, p.slug as string, 'add_timeline_entry');
     enforceClientSlugFence(ctx, p.slug as string, 'add_timeline_entry');
     if (ctx.dryRun) return { dry_run: true, action: 'add_timeline_entry', slug: p.slug };
+    const route = await enforcePrivatePageWrite(ctx.engine, { requestedSourceId: ctx.sourceId ?? 'default', slug: p.slug as string });
+    if (ctx.remote && route.routed) throw opError('permission_denied', `private-write routing refused remote timeline write for '${p.slug}'`, 'Ask the brain host to update this private routed timeline through its trusted local CLI.');
     assertTimelineDate(ctx, p.date);
+    // D1 (fork): refuse a private-routed timeline write before the upstream
+    // mutation pipeline runs. The pipeline owns the write itself.
+    const sourceOpts = ctx.sourceId ? { sourceId: ctx.sourceId } : {};
+    // Identity fields only (type/title), read directly: a page snapshot here
+    // would add a read ahead of the pipeline's preflight + admission snapshot.
+    const [current] = await ctx.engine.executeRaw<{ type: string; title: string }>(
+      'SELECT type, title FROM pages WHERE slug = $1 AND source_id = $2 LIMIT 1',
+      [p.slug as string, sourceOpts.sourceId ?? 'default'],
+    );
+    await enforcePrivateWriteGuard(ctx, 'add_timeline_entry', {
+      requestedSourceId: sourceOpts.sourceId ?? 'default',
+      slug: p.slug as string,
+      entityType: current?.type,
+      entityName: current?.title,
+    }, current ?? undefined);
     // #8377: an entry an agent copied out of a quoted read (get_timeline, chronicle) is stored without the fence, so its replay key matches; #8384: its source too.
     const unquote = (v: unknown) => typeof v === 'string' && ctx.remote !== false ? unquoteTranscriptText(v, normalizeSlug(String(p.slug))) : v;
     return submitPageMutation(ctx, { operation: 'add_timeline_entry', params: { ...p, summary: unquote(p.summary), ...(p.detail !== undefined ? { detail: unquote(p.detail) } : {}), ...(p.source !== undefined ? { source: unquote(p.source) } : {}) } });

@@ -7,6 +7,7 @@
  */
 import type { GBrainConfig } from '../config.ts';
 import type { ConfigReader } from '../config-snapshot.ts';
+import type { BrainEngine } from '../engine.ts';
 import { providerKeyReady, resolveModelDetailed, type EffectiveModelSource } from '../model-config.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { getRecipe } from './recipes/index.ts';
@@ -15,7 +16,7 @@ import { mergedProviderEnv } from './provider-env.ts';
 const unservableWarned = new Set<string>();
 
 export async function readLegacyModelPin(
-  reader: ConfigReader | null,
+  reader: ConfigReader | Pick<BrainEngine, 'getConfig'> | null,
   key: 'chat_model' | 'expansion_model',
   effective: { source: EffectiveModelSource } | null,
   fileCfg: GBrainConfig | null,

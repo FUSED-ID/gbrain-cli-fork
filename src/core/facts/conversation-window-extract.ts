@@ -14,7 +14,7 @@ import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts, resolveExtractedEntitiesForSave, unbackedEntityKeysEnabled, type SaveTimeResolutionCounts } from '../entities/resolve-on-save.ts';
 import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from './audit-sources.ts';
 import { CONVERSATION_ENTITY_HINTS_CAP } from './conversation-entity-hints.ts';
-import { CONVERSATION_FACTS_SOURCE_PREFIX, type ConversationFactRow } from './conversation-publication.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX, noteProtectedSkips, type ConversationFactRow } from './conversation-publication.ts';
 import { inferConversationSubjects, type ConversationInferMiss } from './conversation-subject-infer.ts';
 import { conversationOwner, guardOwnerFact, isGenericOwnerSelfRef, isOwnerLabelRef, isOwnerSubject, OWNER_FALLBACK_NOTE, ownerIsSoleNonAssistantSpeaker, ownerSpokeInSegment } from './conversation-owner-guard.ts';
 import { appendContextNote } from './subject-infer.ts';
@@ -27,6 +27,7 @@ import { extractFactsFromTurnWithOutcome, type ExtractInput, type ExtractedFact 
 import { keptQuiet } from './keep-quiet.ts';
 import { isFactPurged, isFactWithdrawn } from './withdrawal.ts';
 import { tagSlots } from './slot-tagging.ts';
+import { isProtectedBinderPage } from '../persistence/protected-binder-pages.ts';
 import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
 
 /** What one window's extraction needs from the run. */
@@ -39,8 +40,8 @@ export interface ConversationWindowRun {
   extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
   /** Skip per-fact embedding calls (e.g. incremental sync with --no-embed). */
   noEmbed?: boolean;
-  /** The run's counters: slot tagging and shadow-mode scrubber telemetry. */
-  result: { slot_tagging_failed?: number; windows_would_noise_skip?: number; shadow_stripped_bytes?: number };
+  /** The run's counters: slot tagging, shadow-mode scrubber telemetry and facts left out for a protected Binder page. */
+  result: { slot_tagging_failed?: number; windows_would_noise_skip?: number; shadow_stripped_bytes?: number; facts_skipped_protected?: number };
   /** GST-5464: resolved agent noise scrubber mode for this run. */
   scrubberMode?: AgentNoiseScrubberMode;
 }
@@ -156,6 +157,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   const kept: number[] = [];
   const guarded: typeof inferred = [];
   const ownerBound = new Set<number>();
+  let skippedProtected = 0;
   for (const [i, row] of inferred.entries()) {
     const fromSelfRef = ownerSelfRef.has(i);
     const preGuardSlug = row.entity_slug ?? null;
@@ -187,9 +189,12 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     // never resurrects as an active unparented row.
     const ownerFallbackCandidate = fromSelfRef || (ownerSoleHuman && isNullLikeEntity(raws[i]) && next.attributed_to === 'user');
     if (ownerFallbackCandidate && next.entity_slug === null && await isFactWithdrawn(run.engine, run.sourceId, null, row.fact, owner.entity)) continue;
+    // LGV ruling 2026-11-24: no fact about a protected Binder page; left out before slot tagging, staging or publication.
+    if (next.entity_slug && isProtectedBinderPage(next.entity_slug)) { skippedProtected++; continue; }
     kept.push(i);
     guarded.push(next);
   }
+  noteProtectedSkips(run.result, page.slug, skippedProtected);
   const quiet = visibility === 'world' ? keepQuietClaimsForMessages(quietFrom) : [];
   const rows = await Promise.all(guarded.map(async row => keptQuiet(row.fact, quiet)
     && !await isFactWithdrawn(run.engine, run.sourceId, 'world', row.fact, row.entity_slug ?? null) ? { ...row, visibility: 'private' as const } : row));

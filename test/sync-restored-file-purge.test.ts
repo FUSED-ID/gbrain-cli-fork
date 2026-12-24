@@ -74,10 +74,27 @@ async function cli(engine: BrainEngine, args: string[]): Promise<void> {
 }
 type Purge = 'cycle phase' | 'purge job' | 'CLI purge-deleted';
 const PURGES: Purge[] = ['cycle phase', 'purge job', 'CLI purge-deleted'];
+/** Fork DEC-5: the cycle phase and the purge job hard-delete only with explicit consent and an explicit cutoff. */
+const RETENTION_HOURS = 72;
+const deletedCount = async (engine: BrainEngine) =>
+  (await engine.executeRaw<{ id: unknown }>(`SELECT id FROM pages WHERE source_id='default' AND deleted_at IS NOT NULL`)).length;
+/** Each purge first proves the unconsented call refuses and removes nothing, then runs the consented purge the case means. */
 async function purge(engine: BrainEngine, root: string, how: Purge): Promise<void> {
-  if (how === 'cycle phase') await withEnv(CONSENT_ENV, () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default' }));
-  else if (how === 'purge job') await withEnv(CONSENT_ENV, () => makePurgeHandler(engine)({ data: { scope: 'pages' } } as never));
-  else await cli(engine, ['purge-deleted', '--json', '--yes']);
+  if (how === 'cycle phase') {
+    const before = await deletedCount(engine);
+    const refused = (await withEnv(CONSENT_ENV, () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default' }))).phases.find(p => p.phase === 'purge')!;
+    expect(refused.status).toBe('skipped');
+    expect(refused.details).toEqual({ reason: 'missing_purge_consent', required_flag: '--yes-i-mean-it' });
+    expect(await deletedCount(engine)).toBe(before);
+    await withEnv(CONSENT_ENV, () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default', purgeConsent: { olderThanHours: RETENTION_HOURS } }));
+  } else if (how === 'purge job') {
+    const before = await deletedCount(engine);
+    const handler = makePurgeHandler(engine);
+    await expect(withEnv(CONSENT_ENV, () => handler({ data: { scope: 'pages' } } as never))).rejects.toThrow('olderThanHours is required');
+    await expect(withEnv(CONSENT_ENV, () => handler({ data: { scope: 'pages', olderThanHours: RETENTION_HOURS } } as never))).rejects.toThrow('refusing purge without explicit consent');
+    expect(await deletedCount(engine)).toBe(before);
+    await withEnv(CONSENT_ENV, () => handler({ data: { scope: 'pages', olderThanHours: RETENTION_HOURS, confirm: 'yes-i-mean-it' } } as never));
+  } else await cli(engine, ['purge-deleted', '--json', '--yes']);
 }
 /** The file is on disk with its committed bytes and the checkout has no change to it. */
 const fileKept = (root: string, slug: string) => {

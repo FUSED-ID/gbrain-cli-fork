@@ -1616,7 +1616,7 @@ for (const backend of testBackends()) {
 
         await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [pubDir]);
         await engine.executeRaw(
-          `INSERT INTO sources (id, name, local_path, config) VALUES ('oo-src', 'Owner Only', $1, jsonb_build_object('owner_only', true))`,
+          `INSERT INTO sources (id, name, local_path, config) VALUES ('oo-src', 'Owner Only', $1, jsonb_build_object('owner_only', true, 'federated', true))`,
           [ooDir],
         );
 
@@ -1749,7 +1749,7 @@ for (const backend of testBackends()) {
 
         // Also check facts-home repair filters blocked-origin and withdrawn homeable rows out of preview listing
         await claimWorktree(engine, 'default', pubDir);
-        await engine.executeRaw(`UPDATE sources SET config = jsonb_build_object('canonical', 'git') WHERE id = 'default'`);
+        await engine.executeRaw(`UPDATE sources SET config = jsonb_build_object('canonical', 'git', 'federated', true) WHERE id = 'default'`);
         const blockedHomeable = await engine.insertFact({
           entity_slug: 'people/nonexistent-example',
           fact: 'PASS7_BLOCKED_HOMEABLE_PRIVATE_ORIGIN',
@@ -1961,6 +1961,7 @@ for (const backend of testBackends()) {
             visibility: 'world',
           }, { source_id: 'default' });
           await tx.executeRaw(`UPDATE facts SET source_markdown_slug = 'team-a/notes' WHERE id IN ($1, $2)`, [Number(fPriv.id), Number(fWorld.id)]);
+          await tx.executeRaw(`UPDATE facts SET visibility = 'world' WHERE id = $1`, [Number(fWorld.id)]); // a row stored before the page floor
         }));
         // Pass 12: restatedPrivateCopy (no target page) keeps the private-restatement hold when the only world copy
         // lives on a folder-ruled entity page, whereas listTrustedPrivateCopies targeting team-a/notes itself still allows it.
@@ -2773,7 +2774,7 @@ for (const backend of testBackends()) {
           }, { source_id: 'default' });
           return u;
         }));
-        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE fact = 'P17_SHARED_PRIVATE_ENTITY_CLAIM'");
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', visibility = 'world' WHERE fact = 'P17_SHARED_PRIVATE_ENTITY_CLAIM'"); // rows stored before the page floor
         let p17Err: Error | null = null;
         try {
           await refuseForgetReachingOtherCopies(engine, 'default', { id: Number(unlinkedP17.id), entity_slug: null }, true, true);

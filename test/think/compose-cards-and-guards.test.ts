@@ -307,7 +307,7 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
       );
     }
 
-    const res = await purgeDeletedPagesForCycle(engine, 72);
+    const res = await purgeDeletedPagesForCycle(engine, 72, { olderThanHours: 72 });
     expect(res.count).toBe(0);
     expect(res.bulk_purge_aborted).toBe(true);
     const remaining = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
@@ -335,7 +335,7 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
     // Plain purge job — even with spoofed/replayed allowBulkPurge: true in payload — MUST trip the breaker
     let routineErr: unknown;
     try {
-      await handler({ id: 1, name: 'purge', data: { scope: 'pages', olderThanHours: 72, allowBulkPurge: true } } as never);
+      await handler({ id: 1, name: 'purge', data: { scope: 'pages', olderThanHours: 72, allowBulkPurge: true, confirm: 'yes-i-mean-it' } } as never);
     } catch (e) {
       routineErr = e;
     }
@@ -356,7 +356,7 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
     const approved = await handler({
       id: 3,
       name: APPROVED_PURGE_JOB,
-      data: { scope: 'pages', olderThanHours: 72, purge_targets: purgeTargets(selection) },
+      data: { scope: 'pages', olderThanHours: 72, confirm: 'yes-i-mean-it', purge_targets: purgeTargets(selection) },
     } as never) as { pagesPurged: number };
     expect(approved.pagesPurged).toBe(7);
   });
@@ -521,7 +521,7 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
       "INSERT INTO sources (id, name, archived, archived_at, archive_expires_at) VALUES ('expired-src', 'Expired', true, now() - interval '100 hours', now() - interval '1 hour')",
     );
     const handler = makePurgeHandler(engine);
-    const preview = await handler({ id: 9, name: 'purge', data: { scope: 'sources', dryRun: true } } as never) as {
+    const preview = await handler({ id: 9, name: 'purge', data: { scope: 'sources', olderThanHours: 72, dryRun: true } } as never) as {
       sourcesPurged: string[];
       sourcesExpiredCandidates: string[];
       sourcesFkHoldsChecked: boolean;

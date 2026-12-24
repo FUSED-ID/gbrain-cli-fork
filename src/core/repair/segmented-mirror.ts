@@ -41,6 +41,8 @@ import { submissionAuthority } from '../persistence/authority.ts';
 import { declareDurablePersistence } from '../persistence/protocol.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
 import { requestAttribution } from '../persistence/attribution.ts';
+import { assertProtectedPageAdmitted } from '../persistence/prepared-maintenance.ts';
+import { principalOperator, PROTECTED_BINDER_SKIP, withProtectedPageOverride } from '../persistence/protected-binder-pages.ts';
 import { retryWriteAdmission } from '../persistence/admission-retry.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { digest } from '../persistence/digest.ts';
@@ -154,11 +156,15 @@ async function currentState(engine: BrainEngine, stale: StaleMirror): Promise<{ 
 }
 
 /** One page's receipt and its mirror and Git effects, admitted and committed in one transaction as a withdrawal's are. */
-async function admitRemirror(ctx: OperationContext, stale: StaleMirror, hash: string, requestId: string): Promise<WriteRequest> {
+async function admitRemirror(ctx: OperationContext, stale: StaleMirror, hash: string, requestId: string, protectedPageOverrideReason?: string): Promise<WriteRequest> {
   const engine = ctx.engine;
   const { requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
   const principal = await requestPrincipalForContext(ctx);
-  const callerIntent = { kind: 'segmented_mirror', slug: stale.slug, page_id: stale.page_id, preview_hash: hash, file_sha256: stale.file_sha256, expected_sha256: stale.expected_sha256 };
+  // LGV ruling 2026-11-24: this repair admits its own request, so it asks what the maintenance admission asks.
+  const override = protectedPageOverrideReason ? { operator: principalOperator(principal), reason: protectedPageOverrideReason } : null;
+  assertProtectedPageAdmitted(stale.slug, stale.source_id, override, `re-mirror request ${requestId}`);
+  const mirrorIntent = { kind: 'segmented_mirror', slug: stale.slug, page_id: stale.page_id, preview_hash: hash, file_sha256: stale.file_sha256, expected_sha256: stale.expected_sha256 };
+  const callerIntent = override ? withProtectedPageOverride(mirrorIntent, override) : mirrorIntent;
   return retryWriteAdmission(requestId, remaining => engine.transaction(async tx => {
     await declareDurablePersistence(tx, `${Math.min(1000, remaining)}ms`, `${remaining}ms`);
     const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1 FOR UPDATE', [stale.source_id]);
@@ -259,13 +265,19 @@ export const segmentedMirrorRepair: RepairHandler = {
     }
     return { items: stale.map((entry, index) => toItem(entry, index, expect)).filter(item => afterCursor(item.cursor, after)), preview_hash: expect, residuals: {} };
   },
-  async apply(ctx, entry): Promise<RepairItemOutcome> {
+  async apply(ctx, entry, opts): Promise<RepairItemOutcome> {
     const { stale, hash } = entry as MirrorItem;
     const { initializeLocalPersistence, requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
     await initializeLocalPersistence(ctx);
     const requestId = remirrorRequestId(hash, stale);
     const prior = await getWriteRequest(ctx.engine, await requestPrincipalForContext(ctx), requestId);
-    const row = prior ?? await admitRemirror(ctx, stale, hash, requestId);
+    let row: WriteRequest;
+    try {
+      row = prior ?? await admitRemirror(ctx, stale, hash, requestId, opts?.protectedPageOverride);
+    } catch (error) {
+      if (!(error instanceof OperationError) || error.detail !== PROTECTED_BINDER_SKIP) throw error;
+      return { applied: false, outcome: 'refused', reason: error.code, detail: { message: error.message } };
+    }
     if (row.state !== 'committed') return { applied: false, outcome: 'failed', reason: row.error_code ?? row.state, detail: { request_id: row.request_id } };
     const effects = prior ? await readEffects(ctx.engine, row.id) : await awaitEffects(ctx, row.id, ctx.writeWaitMs ?? 5_000);
     return outcomeOf(stale, row, effects, prior !== null);

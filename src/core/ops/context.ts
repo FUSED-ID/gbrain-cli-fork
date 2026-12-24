@@ -30,6 +30,14 @@ import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, ownerWiden
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../access/member-facts.ts';
 import { pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
+import {
+  assertPrivateRoutingArmed,
+  isPersonishPageWrite,
+  resolvePrivateWriteSource,
+  shouldAssertPrivateRouting,
+  type PrivateWriteRoute,
+  type PrivateWriteRouteInput,
+} from '../private-source-routing.ts';
 
 // --- Agent-contract fixes shared by the op error sites ---
 
@@ -124,6 +132,37 @@ export function pageNotFoundError(
 }
 
 const HTTP_HOST = { remote: true, transport: 'http' } as const;
+
+/** Shared D1 guard for operation paths that do not call putPage. */
+export async function enforcePrivateWriteGuard(
+  ctx: OperationContext,
+  operation: string,
+  input: PrivateWriteRouteInput,
+  page?: { type?: string; title?: string; frontmatter?: unknown },
+): Promise<PrivateWriteRoute> {
+  const requestedSourceId = input.requestedSourceId ?? 'default';
+  const personish = await isPersonishPageWrite(ctx.engine, input.slug, page ?? {
+    type: input.entityType,
+    title: input.entityName,
+  });
+  if (personish && await shouldAssertPrivateRouting(ctx.engine, requestedSourceId)) {
+    await assertPrivateRoutingArmed(ctx.engine);
+  }
+  const route = await resolvePrivateWriteSource(ctx.engine, input);
+  if (!route.routed || (ctx.remote === false && route.sourceId === requestedSourceId)) return route;
+  if (ctx.remote !== false) {
+    throw opError(
+      'permission_denied',
+      `${operation} slug '${input.slug}' is routed to private source '${route.privateSourceId}' and cannot be written by a remote caller`,
+      'Ask the brain host to make this private routed write through its trusted local CLI.',
+    );
+  }
+  throw opError(
+    'permission_denied',
+    `${operation} slug '${input.slug}' must be written to private source '${route.sourceId}' (${route.reason})`,
+    'Write this identity through its configured private source on the trusted brain host.',
+  );
+}
 const TOKEN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CLIENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 

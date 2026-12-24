@@ -818,6 +818,19 @@ async function assertStillSyncExcluded(tx: BrainEngine, row: WriteRequest, exclu
     `${excludedPath} was excluded from sync when the purge of ${row.slug} was prepared and is not any more, so nothing was purged. Run the purge again; it re-reads the exclusion.`, pageFix(row.source_id, row.slug));
 }
 
+/**
+ * Intent key for the one put_page path that tombstones the routed-away default
+ * copy of the same slug. delete_page's parameter schema does not declare it,
+ * and the delete_page handler drops it before admission. A remote authority
+ * never takes the branch.
+ */
+export const ROUTED_DEFAULT_TOMBSTONE_KEY = 'routed_default_tombstone';
+
+/** Params for that internal tombstone. Server code only; not an operation parameter. */
+export function routedDefaultTombstoneParams(slug: string, sourceId: string, expectedRevision: string): Record<string, unknown> {
+  return { slug, source_id: sourceId, expected_revision: expectedRevision, [ROUTED_DEFAULT_TOMBSTONE_KEY]: true };
+}
+
 /** The `delete_page` preparation: soft delete, or purge with its journal sweep (#6511) run under the preparation budget. */
 async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null,
   options: { activePack?: ParseOpts['activePack']; clock?: ClaimPhaseClock; allowMissingFile?: boolean; skipHoldCleanup?: boolean }): Promise<PreparedMutation> {
@@ -919,8 +932,13 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       if (preparedPurge && sharedRetention) return purgePageInTransaction(tx, row, { ...snapshot, page: { ...(bodyUnread(snapshot.page) ? withoutBody(snapshot.page) : snapshot.page), source_path: null, source_uri: null } as Page }, preparedPurge);
       if (preparedPurge) { const purged = await purgePageInTransaction(tx, row, snapshot, preparedPurge); await clearOrphanedHolds(tx); return purged; }
       // GST-2518: a soft delete authors no content, so the tombstone keeps its tier (and a write over it the page's label guard).
-      if (!noop) { await tx.createVersion(row.slug, source); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source)); }
-      else await releaseHiddenMoment(tx, Number(snapshot.page.id));
+      if (!noop) {
+        // No version row on the routed default-copy tombstone. createVersion is a content
+        // write and runs the private routing check, which refuses this default source.
+        // softDeletePage only sets deleted_at. This publication already runs inside the coordinator.
+        if (!(row.authority.remote === false && p[ROUTED_DEFAULT_TOMBSTONE_KEY] === true)) await tx.createVersion(row.slug, source);
+        await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source));
+      } else await releaseHiddenMoment(tx, Number(snapshot.page.id));
       await clearOrphanedHolds(tx);
       // #9653: a page already deleted keeps its tombstone's date, so its window runs from that date (a released hold included).
       const window = noop ? await tombstoneWindow(tx, Number(snapshot.page.id), retentionHours) : null;

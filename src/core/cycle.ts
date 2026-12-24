@@ -53,6 +53,7 @@ import { createProgress, type ProgressReporter } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { tryAcquireDbLock, reapDeadHolderLocks, inspectLock, LockStolenError, type DbLockHandle } from './db-lock.ts';
 import { timeContainedPhase } from './cycle/phase-containment.ts';
+import { skipPurgeWithoutConsent } from './cycle/purge-consent.ts';
 import { isManagedBrain } from './cycle/phase-table.ts';
 import { packGateSkip, resolvePackPhaseGate } from './cycle/pack-phase-gate.ts';
 import { managedPullWarning, type UpstreamRefresh } from './sync-upstream.ts';
@@ -262,7 +263,6 @@ export const SOURCE_PHASES: CyclePhase[] = ALL_PHASES.filter((p) => PHASE_SCOPE[
 export const MIXED_PHASES: CyclePhase[] = ALL_PHASES.filter((p) => PHASE_SCOPE[p] === 'mixed');
 export const GLOBAL_PHASES: CyclePhase[] = ALL_PHASES.filter((p) => PHASE_SCOPE[p] === 'global');
 export const MAINTENANCE_PHASES: CyclePhase[] = ALL_PHASES.filter((p) => PHASE_SCOPE[p] !== 'source');
-
 /** LLM-backed or unbounded source work that cannot hold freshness hostage. */
 export const SOURCE_BACKGROUND_PHASES: CyclePhase[] = SOURCE_PHASES.filter(
   (phase) => !SOURCE_FRESHNESS_PHASES.includes(phase),
@@ -647,6 +647,8 @@ export interface CycleOpts {
   deadlineAtMs?: number | null;
   /** Internal: minion job id that owns any phase-created private dream-inline queues. */
   privateQueueOwnerJobId?: number | null;
+  /** Explicit operator/scheduler consent and cutoff for the hard-delete phase. */
+  purgeConsent?: { olderThanHours: number };
   /**
    * GBRA-438: which freshness stamps a successful source-scoped cycle writes.
    * `full` (the default, unchanged behaviour) writes `last_source_cycle_at`
@@ -1791,7 +1793,11 @@ async function purgeOrphanClones(staleHours: number): Promise<{ count: number; b
   return { count: removed.length, bytes, names: removed };
 }
 
-async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<PhaseResult> {
+async function runPhasePurge(
+  engine: BrainEngine,
+  dryRun: boolean,
+  purgeConsent?: CycleOpts['purgeConsent'],
+): Promise<PhaseResult> {
   try {
     if (dryRun) {
       return {
@@ -1802,6 +1808,7 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
         details: { dry_run: true, purged_sources_count: 0, purged_pages_count: 0, purged_orphan_clones_count: 0 },
       };
     }
+    const skippedPurge = skipPurgeWithoutConsent(purgeConsent); if (skippedPurge) return skippedPurge;
     const [{ purgeExpiredSources }, { purgeDeletedPagesForCycle, purgePhaseNote, purgePhaseStatus }, { readPurgeRetentionHours }, { readHeldConcepts }, { isAvailable }] = await Promise.all([import('./destructive-guard.ts'), import('./persistence/purge-deleted.ts'), import('./sync-reconcile.ts'), import('./persistence/concept-rebuild.ts'), import('./ai/gateway.ts')]);
     // gbrain#4115: {purged, blocked} — a RESTRICT-FK-held source (revoked
     // oauth_client, v64) is reported and skipped instead of aborting the sweep.
@@ -1809,7 +1816,7 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
     const purgedSources = purgeResult.purged;
     const retentionHours = await readPurgeRetentionHours(engine); // #7130: purge.retention_hours (default 72, never less)
     // #5405: coordinated on managed brains; #7130: `automatic` keeps managed sync tombstones with no live twin.
-    const purgedPages = await purgeDeletedPagesForCycle(engine, retentionHours);
+    const purgedPages = await purgeDeletedPagesForCycle(engine, retentionHours, purgeConsent);
     const purgedClones = await purgeOrphanClones(retentionHours);
     const rebuild = await readHeldConcepts(engine, isAvailable('chat')); // #9653: kept for the next concept synthesis
     // #6770: request-log rows past cycle.purge.mcp_request_log_retention_days (default 90d; logic in mcp-request-log-retention.ts).
@@ -3090,7 +3097,7 @@ async function runCycleUnscoped(
         });
       } else {
         progress.start('cycle.purge');
-        const { result, duration_ms } = await timePhase(() => runPhasePurge(engine, dryRun), 'purge');
+        const { result, duration_ms } = await timePhase(() => runPhasePurge(engine, dryRun, opts.purgeConsent), 'purge');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();
@@ -3372,4 +3379,5 @@ export function deriveStatus(phases: PhaseResult[], totals: CycleReport['totals'
 // Not part of the runtime contract.
 export const __testing = {
   deriveStatus,
+  runPhasePurge,
 };

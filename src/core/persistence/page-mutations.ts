@@ -46,13 +46,14 @@ import { decideUnboundWrite, isUnboundSourcePage } from './unbound-source.ts';
 import { assertRestoreOrigin } from './detached-pages.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget } from './native-file-target.ts';
-import { CALLER_CONTENT_OPERATIONS, publishesDatabaseOnly } from './page-prepare.ts';
+import { CALLER_CONTENT_OPERATIONS, publishesDatabaseOnly, ROUTED_DEFAULT_TOMBSTONE_KEY } from './page-prepare.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { liveSearchable } from './searchable.ts';
 import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisories.ts';
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
+import { pageWriteSlug } from '../slug-namespace.ts';
 import { holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { readStoredBody } from '../facts/file-body-guard.ts';
@@ -551,6 +552,13 @@ export async function preparePageAdmission(ctx: OperationContext,
     throw new OperationError('invalid_params', 'body_ref is reserved for commit_page_upload.',
       'Drop body_ref and send the page as content; a page larger than one request goes through begin_page_upload, upload_page_part and commit_page_upload.');
   }
+  // TD-D1SD-HARDEN-1031: the routed soft delete's tombstone key is admitted only in the shape put_page's routing
+  // submits (delete_page, value true); anything else refuses here, before the journal, for every authority.
+  if (Object.hasOwn(input.params, ROUTED_DEFAULT_TOMBSTONE_KEY)
+    && (input.operation !== 'delete_page' || input.params[ROUTED_DEFAULT_TOMBSTONE_KEY] !== true)) {
+    throw new OperationError('invalid_params', `${ROUTED_DEFAULT_TOMBSTONE_KEY} is reserved for the routed soft delete, so nothing was written.`,
+      `Drop ${ROUTED_DEFAULT_TOMBSTONE_KEY}; put_page removes a routed-away default copy itself.`);
+  }
   // #6188: a fence repair's receipt is recorded only by the trusted local fence repair, never by a caller.
   if (Object.hasOwn(input.params, 'fence_repair') && (input.operation !== 'put_page' || ctx.remote !== false || !parseFenceRepairReceipt(input.params.fence_repair))) {
     throw new OperationError('invalid_params', 'fence_repair is reserved for the trusted fence repair.',
@@ -576,6 +584,11 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (input.batch) p.page_batch = { id: input.batch.id, index: input.batch.index, size: input.batch.size, ...(input.batch.repeats?.length ? { repeats: input.batch.repeats } : {}) };
   const requestId = input.batch ? input.batch.requestId : typeof p.request_id === 'string' ? p.request_id : randomUUID();
   const sourceId = pageMutationSource(ctx, p, input.operation);
+  // The namespace of the slug, for every door. A managed file import keeps the slug of its path, and the private check reads both.
+  const existing = EXISTING_PAGE_OPERATIONS.includes(input.operation);
+  if (typeof p.slug === 'string' && (existing || (['put_page', 'capture'].includes(input.operation) && input.managedFileImport !== true))) {
+    p.slug = await pageWriteSlug(ctx, p.slug, existing || p.expected_revision !== undefined ? sourceId : undefined);
+  }
   assertPolicySlugWrite(ctx.remote !== false, p);
   assertRuleSlugWrite(ctx.remote !== false, p);
   assertActionSlugWrite(ctx.remote !== false, p);
@@ -610,7 +623,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     return { prior };
   }
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.
-  const storedKey = EXISTING_PAGE_OPERATIONS.includes(input.operation) && typeof p.slug === 'string' ? await storedWriteSlug(ctx.engine, sourceId, p.slug, normalizeSlug(p.slug)) : null;
+  const storedKey = existing && typeof p.slug === 'string' ? await storedWriteSlug(ctx.engine, sourceId, p.slug, normalizeSlug(p.slug)) : null;
   if (input.operation === 'delete_page') assertPurgeParams(p, ctx.remote);
   if (guest && input.operation === 'delete_page' && ctx.remote !== false && typeof p.slug === 'string') await refuseRemoteGuestDelete(ctx.engine, sourceId, storedKey ?? normalizeSlug(p.slug), principal);
   if (!source || source.archived) {

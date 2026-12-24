@@ -53,6 +53,8 @@ const setupNotes = (count: number) => ({ root }: { root: string }) => {
  * the background work the counter also sees. A read per page coming back costs at least one a page (about 18 before GBRA-108).
  */
 const PER_PAGE_BUDGET = 0.5;
+/** Fork D1: the per-import source-list read of private-write routing (engine.listAllSources). */
+const D1_ROUTE_READ = /SELECT\s+id,\s*name,\s*local_path,\s*last_sync_at,\s*config\s+FROM\s+sources\b/;
 /**
  * Reads every screened preparation repeats; the sweep answers each once per slice, never once per page. The config read is
  * the plain `SELECT … FROM config`: the projection drain's statement, which also reads config, runs on its own timer.
@@ -124,6 +126,11 @@ for (const backend of testBackends()) {
           }
           // The counter saw both syncs (each reads its pages at least once).
           expect(small.records.length).toBeGreaterThan(12);
+          // Fork D1 (private-write routing), TD-SWEEP-ROUTE-1031: the screen reads the source list once per slice
+          // (sync-convergence.ts readPrivateSourceSnapshot) and every page routes from that snapshot, so the
+          // route read no longer runs once per page and the upstream budget bounds every statement again.
+          const d1 = (records: StatementRecord[]) => records.filter(record => D1_ROUTE_READ.test(record.sql)).length;
+          expect(d1(large.records) - d1(small.records)).toBe(0);
           const perPage = (large.records.length - small.records.length) / (48 - 12);
           expect(perPage).toBeLessThanOrEqual(PER_PAGE_BUDGET);
           const uses = (records: StatementRecord[]) => INVARIANT.map(pattern => [String(pattern), records.filter(record => pattern.test(record.sql)).length]);

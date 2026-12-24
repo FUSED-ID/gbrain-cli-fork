@@ -84,3 +84,11 @@ When a request matches an available skill, invoke it via the Skill tool FIRST �
 - Ship/push/create PR → `ship` · Post-ship doc sync → `document-release` · Code review → `review` · Bugs/500s → `investigate`
 - Architecture review → `plan-eng-review` · Brainstorming/product → `office-hours` · QA → `qa` · Visual/design → `design-review` / `design-consultation`
 - Checkpoint/resume → `checkpoint` · Health check → `health` · Weekly retro → `retro`
+
+<!-- MEMORY:START -->
+# repo
+
+_Last updated: 2026-12-24 | 0 active memories, 0 total_
+
+_For deeper context, use memory_search, memory_related, or memory_ask tools._
+<!-- MEMORY:END -->

@@ -375,6 +375,7 @@ src/core/engine-connect.ts	module_collection	1	W6: per-engine state, or mark as 
 src/core/engine-connect.ts	process_env	3	W6: settings plane out of the core (GST-5239 adds 1 default env parameter for CODEX_HOME/HOME on MCP-only no_brain detection)
 src/core/engine-open.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/engine-scope-store.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
+src/core/engine-sql/persistence-claims.ts	process_env	1	fork merge 0.60.881.0: GBRAIN_WORKER_HELD_SOURCE, the held source; W6: settings plane out of the core
 src/core/episodes/openclaw-file.ts	fs_import	1	W7: bounded reader for explicitly enrolled local session files, never ambient discovery
 src/core/episodes/portable.ts	fs_import	2	W7: descriptor flags and bounded reads of enrolled local reports and synthetic manifests
 src/core/episodes/service.ts	fs_import	1	W7: owner-only local policy installation and removal outside the shared database
@@ -421,6 +422,7 @@ src/core/facts/purge-verify.ts	fs_import	1	W7: filesystem boundary moves to the 
 src/core/facts/purge-verify.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/facts/stub-guard-audit.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/facts/unfenced-facts.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/facts/visibility.ts	module_collection	1	fork merge 0.60.881.0: the warn-once set of the visibility floor; W6: per-engine state
 src/core/facts/writeback-config.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/facts/writeback-settings.ts	module_collection	1	W6: per-engine state (a WeakMap keyed by engine, last-known-good memory.agent_writeback override; #7795 in the memory train #8481)
 src/core/feedback/record.ts	module_collection	3	W6: per-engine state, or mark as a constant table
@@ -599,7 +601,7 @@ src/core/minions/proc-rss.ts	fs_import	1	W7: filesystem boundary moves to the lo
 src/core/minions/processing-state.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/minions/processing-state.ts	process_env	1	W6: settings plane out of the core
 src/core/minions/queue.ts	module_collection	1	W6: per-engine state, or mark as a constant table
-src/core/minions/queue.ts	process_env	2	W6: settings plane out of the core
+src/core/minions/queue.ts	process_env	3	fork merge 0.60.881.0: GBRAIN_WORKER_HELD_SOURCE, the held source; +1; W6: settings plane out of the core
 src/core/minions/rss-default.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/minions/run-child.ts	process_global	2	W7: process-wide effects move to src/cli
 src/core/minions/source-filesystem.ts	als_store	3	W2: engine scope (decision E) replaces ad hoc async context
@@ -610,7 +612,7 @@ src/core/minions/submission-authority.ts	als_store	1	W2: engine scope (decision 
 src/core/minions/submission-authority.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/minions/supervisor-pid.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/minions/supervisor.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/minions/supervisor.ts	process_env	4	W6: settings plane out of the core
+src/core/minions/supervisor.ts	process_env	5	fork merge 0.60.881.0: +1 worker allow-list; W6: settings plane out of the core
 src/core/minions/supervisor.ts	process_global	6	W7: process-wide effects move to src/cli
 src/core/minions/sync-queue-wake.ts	process_env	3	W6: settings plane out of the core
 src/core/minions/terminal-hook.ts	process_env	1	W6: settings plane out of the core
@@ -653,7 +655,13 @@ src/core/ops/slug-params.ts	als_store	1	W2: engine scope (decision E) replaces a
 src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate finds which nested transaction a statement sent through an enclosing handle comes from; the gate state itself passes down the handle chain; per-transaction async context, not a setting
 src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
+src/core/persistence/consumer.ts	process_env	2	fork merge 0.60.881.0: GBRAIN_WORKER_HELD_SOURCE, the held source; W6: settings plane out of the core
+src/core/persistence/protected-binder-pages.ts	process_env	2	fork merge 0.60.881.0: the Binder guard switch and patterns; W6: settings plane out of the core
+src/core/persistence/worker-source-hold.ts	process_env	1	fork merge 0.60.881.0: GBRAIN_WORKER_HELD_SOURCE, the held source; W6: settings plane out of the core
 src/core/policy/served.ts	fs_import	1	stays: served.json and prefilter.tsv are the files the engine-free policy hooks read, beside the brain home (GST-4183 3c-B)
+src/core/private-source-routing.ts	fs_import	1	fork merge 0.60.881.0: private source routing (D1): policy and allowlist files; W7: filesystem boundary moves to the local app
+src/core/private-source-routing.ts	module_collection	1	fork merge 0.60.881.0: private source routing (D1): warn-once set; W6: per-engine state
+src/core/private-source-routing.ts	process_env	3	fork merge 0.60.881.0: private source routing (D1): W6: settings plane out of the core
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/policy-hook.ts	fs_import	1	W7: harness hook files and the prefilter script are the setup lane's filesystem boundary (moves to the local app with setup/)
 src/core/skills/check.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
@@ -663,6 +671,8 @@ src/core/skills/candidates.ts	fs_import	1	W7: filesystem boundary moves to the l
 src/core/skills/save-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill-saved hook folder and its outcomes are files under GBRAIN_HOME)
 src/core/skills/save-hooks.ts	spawn_import	1	W7: process boundary moves to the local app (running the owner's skill-saved hooks is a local CLI action; no MCP or operation path reaches it)
 src/core/skills/tree-fingerprint.ts	fs_import	1	W7: filesystem boundary moves to the local app (a skill folder's content identity reads the folder)
+src/core/slug-namespace.ts	module_collection	1	fork merge 0.60.881.0: constant prefix table or warn-once set; W6: per-engine state
+src/core/slug-namespace.ts	process_env	2	fork merge 0.60.881.0: slug namespace settings; W6: settings plane out of the core
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core
@@ -758,7 +768,7 @@ src/core/persistence/index-lock-reclaim.ts	fs_import	1	W5: repo-less persistence
 src/core/persistence/ipc.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/ipc.ts	process_env	1	W6: settings plane out of the core (G8: the serve advertises its read-affecting env so a CLI with other settings keeps its own read)
 src/core/persistence/journal.ts	module_collection	1	W6: per-engine state, or mark as a constant table
-src/core/persistence/journal.ts	process_env	2	W6: settings plane out of the core
+src/core/persistence/journal.ts	process_env	3	fork merge 0.60.881.0: GBRAIN_WORKER_HELD_SOURCE, the held source; +1; W6: settings plane out of the core
 src/core/persistence/large-file.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/limits.ts	module_collection	1	W6: per-engine state (the forecast rates recordForecastRates keeps per engine for a minute, GST-2107)
 src/core/persistence/links-preparation.ts	module_collection	1	W6: per-engine state, or mark as a constant table

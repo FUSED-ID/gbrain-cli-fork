@@ -77,7 +77,9 @@ for (const kind of testBackends()) {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
       __resetPrivateVisibilityCacheForTests();
-      for (const id of [SRC, SCOPE]) await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [id]);
+      // DEC-2: the entity source remains world-federated; the QM scope source keeps its P4 floor.
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`, [SRC]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"qm_scope":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config=EXCLUDED.config`, [SCOPE]);
       for (const id of [OWNER, 'alice-example']) await addMember(engine, id);
       await setOwner(engine, OWNER);
       await linkMember(engine, 'alice-example', 'qm', QM_ALICE);
@@ -146,12 +148,13 @@ for (const kind of testBackends()) {
       }
     }, TEST_MS);
 
-    test('an attested memory_write onto a segmented scope page is saved world there', async () => {
+    test('an attested memory_write onto a segmented scope page is saved private there', async () => {
       const c = canary('scope');
       const out = await call('scopes', 'memory_write', { facts: [{ fact: 'Scope rule ' + c, provenance: 'test' }], idempotency_key: randomUUID(), source_id: SCOPE });
       expect(out.text).not.toContain('page_body_segmented');
       expect(out.isError).toBe(false);
-      expect(await factRow(c)).toMatchObject({ source_id: SCOPE, visibility: 'world', source_markdown_slug: SCOPE_PAGE });
+      // DEC-2: qm_scope sources remain private under the P4 floor.
+      expect(await factRow(c)).toMatchObject({ source_id: SCOPE, visibility: 'private', source_markdown_slug: SCOPE_PAGE });
     }, TEST_MS);
   });
 }

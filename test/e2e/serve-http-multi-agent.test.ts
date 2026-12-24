@@ -117,11 +117,13 @@ describeE2E('serve-http multi-agent E2E (cathedral-6)', () => {
     await conn.unsafe(`DELETE FROM oauth_clients WHERE client_name IN (${nameList})`);
 
     // Seed the two shared sources. setupDB deleted every non-default source,
-    // so this is a fresh create; ON CONFLICT keeps it re-runnable.
+    // so this is a fresh create; ON CONFLICT keeps it re-runnable. proj-widget
+    // is federated: the fork stores a world fact private in any other source
+    // (facts/visibility.ts tightenToSource), and case 5 recalls one from it.
     await conn.unsafe(`
-      INSERT INTO sources (id, name) VALUES
-        ('proj-widget', 'proj-widget'),
-        ('nova-notes', 'nova-notes')
+      INSERT INTO sources (id, name, config) VALUES
+        ('proj-widget', 'proj-widget', '{"federated": true}'::jsonb),
+        ('nova-notes', 'nova-notes', '{}'::jsonb)
       ON CONFLICT (id) DO NOTHING
     `);
 
@@ -182,8 +184,8 @@ describeE2E('serve-http multi-agent E2E (cathedral-6)', () => {
     const { execSync } = await import('child_process');
     for (const id of registeredClientIds) {
       try {
-        execSync(`bun run src/cli.ts auth revoke-client "${id}"`,
-          { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env } });
+        execSync(`bun run src/cli.ts auth revoke-client "${id}" --yes-i-mean-it`, {
+          cwd: process.cwd(), encoding: 'utf8', env: { ...process.env } });
       } catch (e: any) {
         // eslint-disable-next-line no-console
         console.error(`[afterAll] revoke-client cleanup failed for ${id}: ${e.message}`);

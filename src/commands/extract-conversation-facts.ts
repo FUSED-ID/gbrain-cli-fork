@@ -76,7 +76,7 @@ import {
 import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from '../core/ai/gateway.ts';
 import { writeDerivedFacts } from '../core/persistence/derived-facts.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
-import { countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
+import { countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, noteProtectedSkips, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
 import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, upsertWholePageDerivationsSafe, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
 import { assembleWholePagePublication, persistUnmanagedStagedPartial, runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
@@ -108,6 +108,7 @@ import { resolveDefaultVisibility, tightenToStoredPage, type FactVisibility } fr
 import { formatSaveTimeResolutionCounts } from '../core/entities/resolve-on-save.ts';
 import { conversationEntityHints } from '../core/facts/conversation-entity-hints.ts';
 import { rethrowIfAborted } from '../core/abort-check.ts';
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from '../core/persistence/protected-binder-pages.ts';
 import { nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
@@ -383,6 +384,8 @@ export interface ExtractConversationFactsResult {
   grammar_previews?: GrammarPreview[];
   /** GST-5464 (B1): OpenClaw cron day pages skipped non-durably by facts.extract_cron_jobs policy. */
   pages_skipped_cron_policy?: number;
+  pages_skipped_protected?: number; // LGV ruling 2026-11-24: protected Binder pages, never read for facts (no model call, no rows, no outcome)
+  facts_skipped_protected?: number; // LGV ruling 2026-11-24: facts of other pages about a protected Binder page, never stored
   /** GST-5464: windows skipped before LLM extraction because every turn projected to agent noise. */
   windows_noise_skipped?: number;
   windows_would_noise_skip?: number; shadow_stripped_bytes?: number;
@@ -651,7 +654,7 @@ function logLockBusyRateLimited(sourceId: string, slug: string): void {
  * active batch and the facts inserted.
  */
 function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
-  scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput; clearExistingStaged?: boolean } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean; progress_persisted?: boolean }> {
+  scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput; clearExistingStaged?: boolean } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; protected_skipped?: number; gate_blocked?: boolean; progress_persisted?: boolean }> {
   return writeDerivedFacts(state.engine, state.sourceId, slug, async db => {
     const published = await publishConversationFacts(db, state.sourceId, slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}), ...(opts?.priorGateBlocked ? { priorGateBlocked: true } : {}) });
     if (opts?.upsertProgress) {
@@ -846,6 +849,12 @@ export async function findFreshExtractionOutcomes(
     );
   }
   return outcomes;
+}
+
+function skipsProtectedPage(slug: string, result: ExtractConversationFactsResult): boolean {
+  if (!isProtectedBinderPage(slug)) return false; // LGV ruling 2026-11-24
+  result.pages_skipped++; result.pages_skipped_protected = (result.pages_skipped_protected ?? 0) + 1;
+  process.stderr.write(`[extract-conversation-facts] SKIP ${slug}: ${PROTECTED_BINDER_SKIP}\n`); return true;
 }
 
 function recordDurableOutcomeSkip(
@@ -1101,7 +1110,8 @@ async function processPage(
   state.result.orphan_facts_cleaned += published.deleted;
   if (published.duplicates_skipped) process.stderr.write(`[extract-conversation-facts] ${page.slug}: skipped ${published.duplicates_skipped} fact(s) an active fact of the source already states (#7043)\n`);
   notePurgedSkips(state.result, page.slug, published.purged_skipped);
-  if (published.facts_inserted + published.duplicates_skipped + published.purged_skipped < assembled.rows.filter(row => row.source !== TERMINAL_AUDIT_SOURCE && row.source !== NON_EXTRACTABLE_AUDIT_SOURCE).length) {
+  noteProtectedSkips(state.result, page.slug, published.protected_skipped ?? 0);
+  if (published.facts_inserted + published.duplicates_skipped + published.purged_skipped + (published.protected_skipped ?? 0) < assembled.rows.filter(row => row.source !== TERMINAL_AUDIT_SOURCE && row.source !== NON_EXTRACTABLE_AUDIT_SOURCE).length) {
     process.stderr.write(`[extract-conversation-facts] ${page.slug}: kept its prior facts; this ${scope} run's facts were not published over them (#7013)\n`);
   }
   if (assembled.partialProgressOut) { if (published.progress_persisted) state.result.pages_partial = (state.result.pages_partial ?? 0) + 1; return { newEndIso: null }; }
@@ -1227,6 +1237,7 @@ export async function runExtractConversationFactsCore(
      */
     const claims = new ConversationRunClaims();
     const processPageWithLock = async (page: Page): Promise<void> => {
+      if (skipsProtectedPage(page.slug, result)) return; // every selector (--slug, --slugs, F6, enumeration) lands here
       if (!claims.claim(sourceId, page.slug)) {
         state.result.pages_skipped_duplicate_listing = (state.result.pages_skipped_duplicate_listing ?? 0) + 1;
         return;
@@ -1341,7 +1352,7 @@ export async function runExtractConversationFactsCore(
 
           let claimable = batch.filter(page => isConversationFactsEligiblePage(page, concreteTypes, strictEligibility));
           result.pages_skipped += batch.length - claimable.length;
-          claimable = filterCronExcludedPages(claimable, state.noisePolicy, result);
+          claimable = filterCronExcludedPages(claimable, state.noisePolicy, result).filter(page => !skipsProtectedPage(page.slug, result));
           // Checkpoints are an intra-page cursor; fresh durable outcomes are
           // the page-level selection authority and survive checkpoint GC.
           if (!opts.force && claimable.length > 0) {
@@ -1843,7 +1854,8 @@ export async function runExtractConversationFacts(
       if (perSource.pages_blocked) aggregate.pages_blocked = (aggregate.pages_blocked ?? 0) + perSource.pages_blocked;
       if (perSource.pages_detection_ambiguous) aggregate.pages_detection_ambiguous = (aggregate.pages_detection_ambiguous ?? 0) + perSource.pages_detection_ambiguous;
       if (perSource.grammar_previews) (aggregate.grammar_previews ??= []).push(...perSource.grammar_previews);
-      mergeNoiseResultCounts(aggregate, perSource);
+      mergeNoiseResultCounts(aggregate, perSource); if (perSource.pages_skipped_protected) aggregate.pages_skipped_protected = (aggregate.pages_skipped_protected ?? 0) + perSource.pages_skipped_protected;
+      if (perSource.facts_skipped_protected) aggregate.facts_skipped_protected = (aggregate.facts_skipped_protected ?? 0) + perSource.facts_skipped_protected;
       mergeBudgetCutResultCounts(aggregate, perSource, sourceId);
       if (perSource.budget_exhausted) anyBudgetExhausted = true;
       if (perSource.budget_reason === 'no_pricing') unpricedModels.add(perSource.budget_model ?? 'unknown model');
@@ -1907,6 +1919,8 @@ export async function runExtractConversationFacts(
     }
     if (aggregate.windows_declined > 0) console.log(`  Left out ${aggregate.windows_declined} window(s) the extraction model declined; their pages kept the facts of their other windows (--json declined_windows).`);
     printNoiseSummaryLines(aggregate);
+    if (aggregate.pages_skipped_protected) console.log(`  Skipped ${aggregate.pages_skipped_protected} protected Binder page(s).`);
+    if (aggregate.facts_skipped_protected) console.log(`  Left out ${aggregate.facts_skipped_protected} fact(s) about a protected Binder page.`);
     if (aggregate.pages_marked_non_extractable > 0) {
       console.log(`  Marked ${aggregate.pages_marked_non_extractable} page(s) as scanned, not extractable.`);
     }

@@ -1178,6 +1178,36 @@ export class MinionQueue {
     const suspects = !opts.excludeWatchdogSuspects ? '' : ` AND ${unmarkedJobSql(mark)}${overdue ? ` AND NOT EXISTS (SELECT 1 FROM minion_jobs s WHERE s.queue = $3
            AND s.status = 'waiting' AND s.submission_authority IS NOT NULL AND s.name = ANY($4) AND ${overdue})` : ''}`;
     const names = excludeNames ? ` AND NOT (name = ANY(${param(excludeNames)}))` : '';
+
+    // #568: source-isolation guard for the protected launcher. When a held
+    // source is configured, only the four registered handlers are admissible,
+    // and only jobs that cannot process that source. The predicate is inside
+    // the selection subquery, so held-source jobs are skipped BEFORE the row
+    // is locked or marked active. Handler names are fixed literals; the held
+    // source itself is bound as the next SQL parameter after the existing
+    // watchdog/excludeNames parameters. An omitted sourceId is safe only for
+    // the handlers that resolve it to 'default', and only when the hold is
+    // not 'default'. A present but non-string/empty sourceId is malformed and
+    // is refused. extract-atoms-drain additionally requires an explicit
+    // sourceId and is refused when the caller supplied repoPath.
+    const heldSource = process.env.GBRAIN_WORKER_HELD_SOURCE ?? '';
+    const heldSourceParam = heldSource.length > 0 ? param(heldSource) : '';
+    const heldSourceFilterSql = heldSourceParam
+      ? ` AND name = ANY(ARRAY['chronicle_extract', 'facts-absorb', 'embed-backfill', 'extract-atoms-drain'])
+          AND NOT (name = 'extract-atoms-drain' AND data ? 'repoPath')
+          AND (
+            (data ? 'sourceId'
+              AND jsonb_typeof((data -> 'sourceId')::jsonb) = 'string'
+              AND data ->> 'sourceId' <> ''
+              AND data ->> 'sourceId' <> ${heldSourceParam})
+            OR (
+              (data IS NULL OR NOT (data ? 'sourceId'))
+              AND name = ANY(ARRAY['chronicle_extract', 'facts-absorb'])
+              AND ${heldSourceParam} <> 'default'
+            )
+          )`
+      : '';
+
     const rows = await this.engine.executeRawDirect<Record<string, unknown>>(
       `UPDATE minion_jobs SET
         status = 'active',
@@ -1197,7 +1227,7 @@ export class MinionQueue {
         updated_at = now()
        WHERE id = (
          SELECT id FROM minion_jobs
-         WHERE queue = $3 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($4)${suspects}${names}
+         WHERE queue = $3 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($4)${suspects}${names}${heldSourceFilterSql}
          ORDER BY ${overdue && !opts.excludeWatchdogSuspects ? `${overdue} DESC, ` : ''}priority ASC, created_at ASC
          FOR UPDATE SKIP LOCKED
          LIMIT 1

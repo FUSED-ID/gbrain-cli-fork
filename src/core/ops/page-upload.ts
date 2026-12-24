@@ -11,6 +11,7 @@
  * admission, sanitizing and the revision check run as for content sent
  * inline. Never import from '../operations.ts' here (cycle).
  */
+import { pageWriteSlug } from '../slug-namespace.ts';
 import { normalizeSlug } from '../utils.ts';
 import { randomUUID } from 'node:crypto';
 import type { Operation, OperationContext } from './contract.ts';
@@ -26,6 +27,7 @@ import { pageNotVisibleError } from '../persistence/page-visibility.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { isTerminal, type Principal, type WriteRequest } from '../persistence/model.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
+import { enforcePrivatePageWrite } from '../private-source-routing.ts';
 import { contentSizeHold } from '../markdown.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { contentRefusalError, loadImportSanityConfig } from '../import-screen.ts';
@@ -154,7 +156,7 @@ const begin_page_upload: Operation = {
     const sourceId = pageMutationSource(ctx, p, 'begin_page_upload');
     const mode = p.mode as UploadMode;
     if (!MODES.includes(mode)) throw invalidParam('mode must be create, replace or append.', 'Pass mode create for a new page, replace with expected_revision for an existing one, or append.');
-    const slug = typeof p.slug === 'string' ? normalizeSlug(p.slug) : '';
+    const slug = typeof p.slug === 'string' ? normalizeSlug(await pageWriteSlug(ctx, p.slug, mode === 'create' ? undefined : sourceId)) : '';
     validatePageSlug(slug);
     enforceClientSlugFence(ctx, slug, 'begin_page_upload');
     enforceSubagentSlugFence(ctx, slug, 'begin_page_upload');
@@ -208,6 +210,7 @@ const begin_page_upload: Operation = {
       throw opError('page_not_found', `Page not found: ${slug}`, `An upload with mode ${mode} writes an existing page; begin with mode create to make it.`);
     }
     if (mode !== 'create' && want.baseRevision !== null && snapshot!.revision !== want.baseRevision) throw revisionChanged(slug, sourceId);
+    await enforcePrivatePageWrite(ctx.engine, { requestedSourceId: sourceId, slug }); // before any part is staged; the publication checks the names of the whole page
     const id = randomUUID();
     try {
       await reserveUpload(ctx.engine, { id, principal, clientRequestId, sourceId, sourceIncarnation: source.incarnation, slug,

@@ -21,6 +21,7 @@ import { opError } from '../core/ops/contract.ts';
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
+import { DESTRUCTIVE_HELP_REQUESTED, requireDestructiveConsent } from '../core/destructive-guard.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
@@ -1025,7 +1026,21 @@ async function unmirrorFiles(args: string[]) {
   }
 }
 
+/** The consent gate knows one dry-run spelling; every other one the commands honour (--preview too) reaches it as that one. */
+const consentArgs = (args: string[]) => args.map(arg => hasExplicitDryRunOrPreviewFlag([arg]) ? '--dry-run' : arg);
+
 async function redirectFiles(args: string[]) {
+  const consent = requireDestructiveConsent({
+    command: 'files redirect',
+    scopeFlags: [],
+    positionalScope: { name: 'dir', required: true },
+    valueFlags: ['--source'],
+    args: consentArgs(args),
+    usage: 'Usage: gbrain files redirect <dir> [--dry-run] [--yes-i-mean-it]',
+    allowDryRun: true,
+  });
+  if (consent === DESTRUCTIVE_HELP_REQUESTED) return;
+
   const dir = firstPositionalArg(args, new Set(['--source']));
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files redirect <dir> [--dry-run]'); process.exit(1); }
@@ -1277,9 +1292,21 @@ async function restoreFiles(args: string[]) {
 }
 
 async function cleanFiles(args: string[]) {
+  const consent = requireDestructiveConsent({
+    command: 'files clean',
+    scopeFlags: [],
+    positionalScope: { name: 'dir', required: true },
+    valueFlags: ['--source'],
+    args: consentArgs(args),
+    usage: 'Usage: gbrain files clean <dir> [--dry-run] [--yes] [--yes-i-mean-it]',
+    consentFlags: ['--yes'],
+    allowDryRun: true,
+  });
+  if (consent === DESTRUCTIVE_HELP_REQUESTED) return;
+
   const dryRun = hasExplicitDryRunOrPreviewFlag(args, '--dry-run');
   const dir = firstPositionalArg(args, new Set(['--source']));
-  const confirmed = args.includes('--yes');
+  const confirmed = args.includes('--yes') || args.includes('--yes-i-mean-it');
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files clean <dir> [--yes]'); process.exit(1); }
 
   if (!dryRun && !confirmed) {

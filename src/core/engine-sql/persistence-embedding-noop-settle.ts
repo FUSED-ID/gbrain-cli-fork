@@ -16,20 +16,26 @@
  */
 import { quoteIdentifier } from '../search/embedding-column.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { heldWorkerSource } from './persistence-claims.ts';
 
 /** The engine a settle statement runs on: its own `executeRaw`. */
 export interface NoopSettleExec { executeRaw<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> }
 
-/** `probeNoopEmbeddingSettle`: $1 the cursor (effect id text). An unattempted queued embedding effect past it. */
+/**
+ * `probeNoopEmbeddingSettle`: $1 the cursor (effect id text), $2 the held source (`heldWorkerSource`) or null. An unattempted
+ * queued embedding effect past it. An older effect can lack source_id; its request records the original source.
+ */
 export const NOOP_SETTLE_DUE_SQL = `SELECT 1 FROM persistence_effects e WHERE e.id>$1::bigint AND e.kind='embedding' AND e.state='queued'
-    AND e.attempts=0 AND e.recovery IS NULL ORDER BY e.id LIMIT 1`;
+    AND e.attempts=0 AND e.recovery IS NULL
+    AND ($2::text IS NULL OR COALESCE(e.source_id,(SELECT origin.source_id FROM persistence_requests origin WHERE origin.id=e.request_id)) <> $2::text) ORDER BY e.id LIMIT 1`;
 
 /** `lockNoopEmbeddingWindow`: the newest effect id, read before the window. */
 export const NOOP_SETTLE_NEWEST_SQL = 'SELECT COALESCE(max(id),0)::text AS newest FROM persistence_effects';
 
-/** `lockNoopEmbeddingWindow`: $1 the cursor, $2 the window size. The next unattempted embedding effects by id, locked. */
+/** `lockNoopEmbeddingWindow`: $1 the cursor, $2 the window size, $3 the held source or null. The next unattempted embedding effects by id, locked. */
 export const NOOP_SETTLE_WINDOW_SQL = `SELECT e.id::text AS id, (e.data->>'page_id')::int AS page_id
       FROM persistence_effects e WHERE e.id>$1::bigint AND e.kind='embedding' AND e.state='queued' AND e.attempts=0 AND e.recovery IS NULL
+      AND ($3::text IS NULL OR COALESCE(e.source_id,(SELECT origin.source_id FROM persistence_requests origin WHERE origin.id=e.request_id)) <> $3::text)
       ORDER BY e.id LIMIT $2 FOR UPDATE SKIP LOCKED`;
 
 /** `refreshFenceClear('e')` (worktree-refresh-schema.ts): no refresh fence holds the effect's worktree. */
@@ -63,14 +69,14 @@ export interface NoopSettledRow { id: string | number; request_id: string }
 
 /** Whether an unattempted queued embedding effect lies past `from`: one indexed read, no transaction. */
 export async function probeNoopEmbeddingSettle(exec: NoopSettleExec, from: string): Promise<boolean> {
-  return (await exec.executeRaw(NOOP_SETTLE_DUE_SQL, [from])).length > 0;
+  return (await exec.executeRaw(NOOP_SETTLE_DUE_SQL, [from, heldWorkerSource()])).length > 0;
 }
 
 /** The newest effect id, then the next `limit` unattempted embedding effects past `from`, locked (skip locked). */
 export async function lockNoopEmbeddingWindow(exec: NoopSettleExec, spec: { from: string; limit: number }): Promise<NoopSettleWindow> {
   // An aggregate always returns its one row; '0' only covers a driver stub that returns none.
   const newest = (await exec.executeRaw<{ newest: string }>(NOOP_SETTLE_NEWEST_SQL))[0]?.newest ?? '0';
-  const rows = await exec.executeRaw<NoopSettleWindowRow>(NOOP_SETTLE_WINDOW_SQL, [spec.from, spec.limit]);
+  const rows = await exec.executeRaw<NoopSettleWindowRow>(NOOP_SETTLE_WINDOW_SQL, [spec.from, spec.limit, heldWorkerSource()]);
   return { newest, rows };
 }
 

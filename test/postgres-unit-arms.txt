@@ -1015,6 +1015,7 @@ test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts
 test/policy-hook-serve.test.ts
 test/policy-hooks-b2.test.ts
+test/postgres-engine-private-routing.test.ts
 test/privacy-label-ignored.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts
@@ -1164,6 +1165,9 @@ test/serve-sync-abort-pool-wedge-6165.serial.test.ts
 test/setup-company-access.test.ts
 test/setup-serves-several.test.ts
 test/share-about-member-gst2897.test.ts
+test/shared-consumer-hold.test.ts
+test/shared-consumer-legacy-effect.test.ts
+test/shared-consumer-maintenance.test.ts
 test/shared-content-freshness.test.ts
 test/shared-skills-adoption-keeps-files.test.ts
 test/shared-skills-case-collisions.test.ts
@@ -1295,6 +1299,7 @@ test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
+test/tombstone-race-guard-revival-loop.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
 test/trust-backfill-relower-and-inherit-cap.test.ts

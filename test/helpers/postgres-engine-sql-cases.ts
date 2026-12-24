@@ -1206,6 +1206,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'executeRaw': OOS.lifecycle,
   'executeRawDirect': OOS.lifecycle,
   'keywordBoundedRead': OOS.lifecycle,
+  'ownerGuardBoundedRead': OOS.lifecycle,
   'runMigration': OOS.lifecycle,
   'getBulkRetryOpts': OOS.helper,
   'batchRetry': OOS.helper,

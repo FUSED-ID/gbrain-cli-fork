@@ -74,11 +74,12 @@ afterAll(async () => {
 
 interface Brain { engine: BrainEngine; sourceId: string; remote: OperationContext; local: OperationContext }
 /** A source on a shared-shaped brain (no owner, no members) with a token granted only that source. */
-async function brain(engine: BrainEngine, managed: boolean): Promise<Brain> {
+// Fork P4: only a federated source can hold world facts, so the fixture source is federated unless a case says otherwise.
+async function brain(engine: BrainEngine, managed: boolean, opts: { federated?: boolean } = {}): Promise<Brain> {
   const sourceId = `open-${randomUUID().slice(0, 8)}`;
   await disposePersistenceConsumer(engine);
   await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-  await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
+  await engine.executeRaw('INSERT INTO sources(id,name,config) VALUES($1,$1,$2::text::jsonb)', [sourceId, JSON.stringify({ federated: opts.federated ?? true })]);
   await engine.setConfig('brain.audience', 'shared');
   await registerLocalWriter(engine, 'cli');
   const minted = await mintLegacyToken(engine, { name: `token-${sourceId}`, scopes: ['read', 'write'], sourceGrant: [sourceId], takesHolders: ['world'] });
@@ -762,3 +763,50 @@ describe('test 18: a lapsed fact stays private, and a fence in the timeline open
   }
 });
 
+
+/**
+ * M8 r2 (Opus review F2): the fork's P4 federated floor on `gbrain repair open-facts`. A source that is not federated
+ * (config.federated not true, or a QM scope source) never holds a world fact, so the preview counts its private facts
+ * `source_not_federated` and opens none, and a source that stops being federated between the preview and the apply
+ * keeps every fact private (the locked recheck shares openFactsReasonSql). Red before the floor: both facts open.
+ */
+describe('M8 r2: P4 floor, a source that is not federated keeps its facts private', () => {
+  for (const managed of [false, true]) {
+    test(`the preview counts source_not_federated and opens nothing (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const b = await brain(engine, managed, { federated: false });
+        await page(b, 'companies/p4-floor-example', '', [[1, 'Orchardline P4 fenced fact', 'private']]);
+        const loose = await dbOnly(b, 'Orchardline P4 database-only fact', 'companies/p4-floor-example');
+        const [fenced] = await facts(b, 'Orchardline P4 fenced fact');
+        expect(fenced?.visibility).toBe('private');
+
+        const { planned, applied } = await previewAndApply(b);
+        expect(planned.details.excluded).toMatchObject({ source_not_federated: 2 });
+        expect(planned.listing ?? []).toEqual([]);
+        expect(applied?.applied ?? 0).toBe(0);
+        expect(await visibilityOf(b, fenced!.id)).toBe('private');
+        expect(await visibilityOf(b, loose)).toBe('private');
+        expect((await fenceCell(b, 'companies/p4-floor-example', 1))?.visibility).toBe('private');
+      }
+    }), 180_000);
+
+    test(`a source that stops being federated after the preview: the apply opens nothing (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const b = await brain(engine, managed);
+        await page(b, 'companies/p4-flip-example', '', [[1, 'Orchardline P4 flip fenced fact', 'private']]);
+        const loose = await dbOnly(b, 'Orchardline P4 flip database-only fact', 'companies/p4-flip-example');
+        const [fenced] = await facts(b, 'Orchardline P4 flip fenced fact');
+        const planned = await preview(b);
+        expect(planned.details.eligible).toMatchObject({ fenced: 1, unfenced: 1 });
+        const hash = planned.preview_hash as string;
+        await engine.executeRaw('UPDATE sources SET config = $2::text::jsonb WHERE id = $1', [b.sourceId, JSON.stringify({ federated: false })]);
+        let applied: Record<string, any> | null = null;
+        try { applied = await openFacts(b, ['--created-before', CUT, '--apply', '--expect', hash]); }
+        catch (error) { expect((error as { code?: string }).code).toBe('preview_changed'); }
+        expect(applied?.applied ?? 0).toBe(0);
+        expect(await visibilityOf(b, fenced!.id)).toBe('private');
+        expect(await visibilityOf(b, loose)).toBe('private');
+      }
+    }), 180_000);
+  }
+});

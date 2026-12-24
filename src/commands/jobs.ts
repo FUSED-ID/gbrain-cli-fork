@@ -70,6 +70,7 @@ export {
   type JobIsolationMode,
 } from './jobs/shared.ts';
 export { maybeRunWorkerStartupRecovery } from './jobs/work.ts';
+export { parseWorkerOnlyNames } from './jobs-worker-flags.ts';
 
 /**
  * Long-lived workers outlive operator config changes. Re-stamp the AI gateway
@@ -184,7 +185,13 @@ USAGE
   gbrain jobs watch [--json] [--follow] [--refresh-ms=N]
   gbrain jobs work [--queue Q] [--concurrency N] [--max-rss MB]
                    [--health-interval MS] [--nice N]
-                   [--job-isolation inline|process]
+                   [--job-isolation inline|process] [--only NAMES]
+    --only NAMES   Claim only these job names (comma-separated); every other
+                   queued job is left for another worker. Use --only=NAMES as
+                   an equivalent form. A bare, empty, or flag-looking value
+                   is rejected, and unknown job names are rejected.
+                   Env fallback: GBRAIN_WORKER_ONLY_NAMES. An explicit
+                   --only flag takes precedence over the environment.
   gbrain jobs supervisor [start] [--detach] [--json]
                          [--concurrency N] [--queue Q] [--pid-file PATH]
                          [--max-crashes N] [--health-interval N]
@@ -266,6 +273,7 @@ USAGE
   gbrain jobs work [--queue Q] [--concurrency N] [--max-rss MB]
                    [--health-interval MS] [--nice N]
                    [--job-isolation inline|process] [--allow-shell-jobs]
+                   [--only NAMES]
 
 OPTIONS
   --queue Q            Queue to claim from (default: default)
@@ -295,6 +303,13 @@ OPTIONS
   --nice N             OS scheduling priority, -20 (highest) to 19
                        (nicest). Env fallback: GBRAIN_NICE; flag wins.
                        Negative values need root.
+  --only NAMES         Claim only these job names (comma-separated); every
+                       other queued job is left for another worker. The
+                       equals form --only=NAMES is also accepted. A bare,
+                       empty, or flag-looking value is rejected. Unknown job
+                       names are rejected and listed in the error. Env
+                       fallback: GBRAIN_WORKER_ONLY_NAMES. An explicit
+                       --only flag takes precedence over the environment.
 
 NOTES
   PGLite's exclusive file lock cannot host a long-lived daemon: there it runs
@@ -333,6 +348,13 @@ OPTIONS (start)
   --max-rss MB         RSS watchdog for the worker (same rules as jobs work)
   --nice N             OS priority for supervisor + worker children
   --job-isolation M    Passed through to the worker (see jobs work --help)
+
+ENVIRONMENT (start)
+  GBRAIN_WORKER_ONLY_NAMES  Comma-separated job names the supervisor probe
+                       and its worker child may claim. Set it in the
+                       environment only: the supervisor has no flag for it.
+                       An empty list or an unknown name refuses start with
+                       exit 2, before --detach forks.
 
 EXIT CODES (start)
   0 clean shutdown   1 max crashes exceeded
@@ -534,6 +556,7 @@ export async function registerBuiltinHandlers(
   engine: BrainEngine,
   opts?: { quiet?: boolean },
 ): Promise<void> {
+  if (!opts?.quiet) (await import('../core/persistence/protected-binder-pages.ts')).logProtectedBinderGuard();
   // `quiet` suppresses the informational startup stderr lines. The supervisor
   // (issue #1801) runs this against a throwaway worker purely to read
   // `registeredNames` for wedge name-scoping — it must not spam the operator's

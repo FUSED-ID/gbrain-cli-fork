@@ -6,6 +6,7 @@
  * unfinished request names the page, so a waiver never overtakes queued work.
  */
 import { join } from 'node:path';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { heldDiskBytes, prepareManagedSyncMutation, type SyncIntent } from './sync-prepare.ts';
@@ -29,6 +30,7 @@ import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import { withScreeningPaths } from './screening-paths.ts';
 import { withBoundedReadSession } from './bounded-reads.ts';
 import { isPassBatchKey, passBatchHead } from './sync-pass-batch.ts';
+import { assertPrivateSourceStamp, readPrivateSourceSnapshot } from '../private-source-routing.ts';
 
 /**
  * The cursor row a waiver commits beside, locked FOR UPDATE (the fixed order: the page guard, then the cursor). #6712 PR 4b:
@@ -45,7 +47,7 @@ export interface WaiverCursor { sourceId: string; incarnation: string; root: str
   binding: { worktree_id: string }; authority: SyncAuthority; runId: string; index: number }
 export interface WaiverEntry { requestId: string; slug: string; pageId: number | null; intent: SyncIntent }
 /** `provenance` (a Markdown import): what the waiver records as the page's import provenance, as its publication would have. */
-export interface NoopWaiver { kind: 'import' | 'delete'; kernel: NoopKernelWaiver[]; provenance?: SyncImportProvenanceBase }
+export interface NoopWaiver { kind: 'import' | 'delete'; kernel: NoopKernelWaiver[]; provenance?: SyncImportProvenanceBase; privateSourceStamp?: string }
 
 /** `persistence.sync_preparation_ms` (preparation-budget.ts validates it): the budget a managed sync member's preparation gets; default 120 s. */
 export const SYNC_PREPARATION_MS_KEY = 'persistence.sync_preparation_ms';
@@ -128,23 +130,35 @@ export async function waiveNoopEntry<C extends WaiverCursor>(engine: BrainEngine
   const waived = await screenWaiver(engine, cursor, pending, config, signal);
   if (!waived) return null;
   const intent = pending.intent;
-  return engine.transaction(async tx => {
-    await tx.lockPageKeys([{ sourceId: cursor.sourceId, slug: pending.slug }]);
-    const held = await heldCursorHead(tx, key, cursor.sourceId);
-    if (held?.run_id !== cursor.runId || Number(held.index) !== cursor.index || held.request_id !== pending.requestId) return reread(tx);
-    const snapshot = await tx.readPageSnapshot(pending.slug, { sourceId: cursor.sourceId, includeDeleted: true });
-    if (waived.kind === 'delete') {
-      if (!softDeletedAt(snapshot, pending) || waiverRead(cursor.root, intent.path!) !== null) return null;
-      try { await assertSyncPageOrigin(tx, cursor.sourceId, intent.sourcePath!, pending.pageId, true, syncOriginScope(cursor)); }
-      catch { return null; }
-    } else if (snapshot?.page.id !== pending.pageId || snapshot.page.deleted_at != null || snapshot.revision !== intent.expected_revision) return null;
-    const unfinished = await tx.executeRaw(UNFINISHED_PAGE_REQUEST_SQL, unfinishedPageRequestParams(cursor, pending));
-    if (unfinished.length) return null;
-    const provenance = waivedProvenance(cursor, pending, waived, snapshot!.revision);
-    if (provenance === false) return null;
-    await recordSyncImportProvenances(tx, provenance ? [provenance] : []);
-    return advance(tx, waived);
-  });
+  await faultPoint('sync:before_waiver_entry', { sourceId: cursor.sourceId });
+  try {
+    return await engine.transaction(async tx => {
+      await tx.lockPageKeys([{ sourceId: cursor.sourceId, slug: pending.slug }]);
+      const held = await heldCursorHead(tx, key, cursor.sourceId);
+      if (held?.run_id !== cursor.runId || Number(held.index) !== cursor.index || held.request_id !== pending.requestId) return reread(tx);
+      const snapshot = await tx.readPageSnapshot(pending.slug, { sourceId: cursor.sourceId, includeDeleted: true });
+      if (waived.kind === 'delete') {
+        if (!softDeletedAt(snapshot, pending) || waiverRead(cursor.root, intent.path!) !== null) return null;
+        try { await assertSyncPageOrigin(tx, cursor.sourceId, intent.sourcePath!, pending.pageId, true, syncOriginScope(cursor)); }
+        catch { return null; }
+      } else if (snapshot?.page.id !== pending.pageId || snapshot.page.deleted_at != null || snapshot.revision !== intent.expected_revision) return null;
+      const unfinished = await tx.executeRaw(UNFINISHED_PAGE_REQUEST_SQL, unfinishedPageRequestParams(cursor, pending));
+      if (unfinished.length) return null;
+      const provenance = waivedProvenance(cursor, pending, waived, snapshot!.revision);
+      if (provenance === false) return null;
+      if (waived.privateSourceStamp) {
+        await tx.executeRaw("SELECT set_config('lock_timeout','2s',true),set_config('statement_timeout','10s',true)");
+        await assertPrivateSourceStamp(tx, waived.privateSourceStamp);
+      }
+      await recordSyncImportProvenances(tx, provenance ? [provenance] : []);
+      return advance(tx, waived);
+    });
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === '55P03' || code === '57014' || code === '40P01') return null;
+    throw error;
+  }
 }
 
 /**
@@ -242,6 +256,9 @@ export async function waiveNoopRun<C extends WaiverCursor>(engine: BrainEngine, 
         }
       }
       if (!valid) return null;
+      for (const stamp of new Set(run.flatMap(entry => entry.waived.privateSourceStamp ? [entry.waived.privateSourceStamp] : []))) {
+        await assertPrivateSourceStamp(tx, stamp);
+      }
       await recordSyncImportProvenances(tx, provenances);
       return { cursor: await advance(tx, run.slice(0, valid)), waived: valid, ...(valid < run.length ? { next: run[valid]!.pending } : {}) };
     });
@@ -379,7 +396,7 @@ function softDeletedAt(snapshot: Awaited<ReturnType<BrainEngine['readPageSnapsho
  * nothing is waived, and a cancelled run propagates.
  */
 export async function unchangedSyncImport(engine: BrainEngine, cursor: WaiverCursor, pending: WaiverEntry, config: GBrainConfig, signal?: AbortSignal,
-  frozenSnapshot?: PageSnapshot | null): Promise<Pick<NoopWaiver, 'kernel' | 'provenance'> | null> {
+  frozenSnapshot?: PageSnapshot | null): Promise<Pick<NoopWaiver, 'kernel' | 'provenance' | 'privateSourceStamp'> | null> {
   const intent = pending.intent;
   if (intent.kind !== 'managed_sync_import' || intent.renameFrom || pending.pageId === null || typeof intent.path !== 'string' || typeof intent.content !== 'string') return null;
   // #6529: an image's preparation is provider work; its hash no-op is decided under the admitted request instead.
@@ -391,8 +408,11 @@ export async function unchangedSyncImport(engine: BrainEngine, cursor: WaiverCur
     // #6278 (1.4): the clock carries the budget, so the preparation's lock-prone reads end on the server at it (boundedReads).
     const budgetMs = await syncPreparationBudgetMs(engine);
     // GBRA-75 wave 9: the screen's bounded reads share one transaction (withBoundedReadSession), each still bounded on the server.
-    const prepared = await withBoundedReadSession(engine, session =>
-      raceSyncBudget(prepareManagedSyncMutation(session, row, config, startClaimPhase(Date.now(), undefined, budgetMs), { unsaved: true }), budgetMs, signal), signal);
+    const prepared = await withBoundedReadSession(engine, session => raceSyncBudget((async () => {
+      const clock = startClaimPhase(Date.now(), signal, budgetMs);
+      const privateSourceSnapshot = await readPrivateSourceSnapshot(session);
+      return prepareManagedSyncMutation(session, row, config, clock, { unsaved: true, privateSourceSnapshot });
+    })(), budgetMs, signal), signal);
     if (prepared.file || prepared.target === 'skill_bundle') return null;
     const file = { root: cursor.root, path: join(cursor.root, intent.path), content: intent.content };
     const inspected = await inspectUnchanged(engine, { prepared: { ...prepared, target: 'page', file }, snapshot, sourcePath: intent.sourcePath, databaseOnly: false,
@@ -401,7 +421,8 @@ export async function unchangedSyncImport(engine: BrainEngine, cursor: WaiverCur
     if (inspected.admitReason) return null;
     await prepared.validate?.(engine);
     // #6712 PR 1: a #5751 waiver records no provenance, since the prescreen would skip the file where the kernel admits it.
-    return { kernel: inspected.waived ?? [], ...(prepared.importProvenance && !inspected.waived?.length ? { provenance: prepared.importProvenance } : {}) };
+    return { kernel: inspected.waived ?? [], ...(prepared.importProvenance && !inspected.waived?.length ? { provenance: prepared.importProvenance } : {}),
+      ...(prepared.privateSourceStamp ? { privateSourceStamp: prepared.privateSourceStamp } : {}) };
   } catch (error) {
     rethrowAbort(error, signal);
     return null;

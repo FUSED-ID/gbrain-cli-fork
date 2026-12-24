@@ -25,7 +25,7 @@ import { fenceAppendPendingTier } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
-import { tightenToPage } from '../facts/visibility.ts';
+import { resolveSourceVisibility, tightenToPage } from '../facts/visibility.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, memberPageIsOwn, memberPageNotOwned, onOwnedMemoryPageSql, scopePageFrontmatter, scopePageIsShared, scopePageNotShared } from '../access/member-facts.ts';
@@ -102,6 +102,12 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   if ((snapshot?.page.id ?? null) !== row.page_id && !rememberAcceptsPageCreatedSince(row, snapshot)) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted entity was deleted or recreated.');
   if (p.member_page === true && snapshot && !memberPageIsOwn(row.slug, snapshot.page.frontmatter)) throw memberPageNotOwned(row.slug);
   if (p.scope_page === true && snapshot && !await scopePageIsShared(engine, { ...withoutBody(snapshot.page), source_id: row.source_id, slug: row.slug })) throw scopePageNotShared(row.source_id);
+  // Re-apply both visibility floors at publication. This covers explicit
+  // world requests and also catches a source or page that changed after
+  // journal admission. Each floor only narrows, so an explicit private
+  // visibility is never widened here.
+  input.visibility = await resolveSourceVisibility(engine, row.source_id, input.visibility);
+  if (snapshot) input.visibility = tightenToPage(input.visibility, snapshot.page);
   // A defaulted visibility never lands broader than the target page as it stands at publication.
   if (p.visibility_defaulted === true && snapshot) input.visibility = tightenToPage(input.visibility, await withFolderRestricted(engine, snapshot.page));
   // GST-2243: a shared fact whose page turned restricted after admission is refused, never saved private under a world receipt.
@@ -112,7 +118,17 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   if (p.expected_revision !== undefined) assertPageRevision(snapshot, engineMutationPrecondition(parseMutationPrecondition(p)));
   const observedRevision = snapshot?.revision ?? null;
   const excludePrivate = await resolveExcludePrivatePages(engine, row.authority.remote === true);
-  await assertFactNotWithdrawn(engine, row.source_id, input, { excludePrivate, remote: row.authority.remote === true });
+  const remote = row.authority.remote === true;
+  await assertFactNotWithdrawn(engine, row.source_id, input, { excludePrivate, remote });
+  // astra-7: the admitted identity, when a floor contracted it, survives through publication.
+  // Admission stores requested_visibility only when it applied the floor itself. A world
+  // request admitted on a public page has none, so the admitted visibility is the one on
+  // the intent, or world when the caller left it unset.
+  const admittedVisibility = (typeof p.requested_visibility === 'string' ? p.requested_visibility : (p.visibility ?? 'world')) as SingleFactIntent['visibility'];
+  if (admittedVisibility !== input.visibility) {
+    await assertFactNotWithdrawn(engine, row.source_id,
+      { ...input, visibility: admittedVisibility }, { excludePrivate, remote });
+  }
   signal?.throwIfAborted();
   const embeddingConfigSql = "SELECT key,value FROM config WHERE key IN ('embedding_model','embedding_dimensions') ORDER BY key";
   const observedEmbeddingConfig = JSON.stringify(await engine.executeRaw(embeddingConfigSql));
@@ -166,7 +182,11 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const restatedOld = await restated(engine);
   const widening = restatedOld ? { from: restatedOld.visibility, to: 'world' } : heldFor ? { from: 'private', to: 'world' } : null;
   const validate = async (tx: BrainEngine) => {
-    await assertFactNotWithdrawn(tx, row.source_id, input, { excludePrivate, remote: row.authority.remote === true });
+    await assertFactNotWithdrawn(tx, row.source_id, input, { excludePrivate, remote });
+    if (admittedVisibility !== input.visibility) {
+      await assertFactNotWithdrawn(tx, row.source_id,
+        { ...input, visibility: admittedVisibility }, { excludePrivate, remote });
+    }
     if (embedding && JSON.stringify(await tx.executeRaw(`${embeddingConfigSql} FOR SHARE`)) !== observedEmbeddingConfig) conflict(row);
     const current = await decide(tx, true);
     if (candidateState(current) !== candidateState(decision)) conflict(row);

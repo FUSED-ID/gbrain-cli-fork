@@ -43,7 +43,7 @@ for (const kind of testBackends()) {
     const generousDeadline = () => Date.now() + 10_000;
 
     const seedSource = async (sourceId: string) => {
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [sourceId]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`, [sourceId]);
     };
 
     beforeAll(async () => {

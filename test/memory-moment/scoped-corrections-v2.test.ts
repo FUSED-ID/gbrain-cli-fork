@@ -72,7 +72,7 @@ interface OracleDecision {
 const canonicalSilentBytes = Buffer.from(JSON.stringify(CONSTANT_SILENT_WIRE_ENVELOPE), 'utf8');
 
 async function runBehavioralOracle(engine: BrainEngine, sourceId: string): Promise<OracleDecision> {
-  await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [sourceId]);
+  await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`, [sourceId]);
 
   const omittedConfirm = await captureScopedCorrection(engine, {
     source_id: sourceId,
@@ -200,7 +200,7 @@ async function runBehavioralOracle(engine: BrainEngine, sourceId: string): Promi
     afterWithdraw.wire.items.some((i) => /wednesday/i.test(i.claim));
 
   const ambSource = `${sourceId}-amb`;
-  await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [ambSource]);
+  await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`, [ambSource]);
   await captureScopedCorrection(engine, {
     source_id: ambSource,
     claim: 'Send weekly engineering metrics report on Mondays.',
@@ -317,7 +317,7 @@ for (const kind of testBackends()) {
     const generousDeadline = () => Date.now() + 10_000;
 
     const seedSource = async (sourceId: string) => {
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [sourceId]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`, [sourceId]);
     };
 
     beforeAll(async () => {

@@ -928,7 +928,7 @@
           "readPageReferenceDate: (sourceId: string, slug: string) => Promise<string | null>",
           "readPageSizeRows: (sourceId: string, maxBytes: number, slugs: readonly string[] | null) => Promise<PageSizeRow[]>",
           "readPageSnapshot: (slug: string, opts?: PageSnapshotOptions) => Promise<PageSnapshot | null>",
-          "readPageSnapshotsBatch: (refs: ReadonlyArray<{ slug: string; sourceId: string; }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean; }) => Promise<PageSnapshotBatch>",
+          "readPageSnapshotsBatch: (refs: ReadonlyArray<{ slug: string; sourceId: string; }>, opts?: PageSnapshotBatchOptions) => Promise<PageSnapshotBatch>",
           "readPageStampTimes: (slugs: string[], sourceIds: string[]) => Promise<PageStampTimeRow[]>",
           "readPageTierRef: (pageId: number) => Promise<PageTierRef | null>",
           "readPageTierRows: (ids: readonly number[]) => Promise<Array<PageTierRef & { id: number; }>>",
@@ -2803,6 +2803,7 @@
           "openBodyStaging: (input: BodyStagingInput) => Promise<void>",
           "openPageEmbeddingHold: (pageId: number) => Promise<void>",
           "openWakeWatch: (watch: WakeWatchInsert) => Promise<number>",
+          "ownerGuardBoundedRead: <T>(read: (db: Pick<BrainEngine, \"executeRaw\">) => Promise<T>) => Promise<T>",
           "ownerOnlyMarkTriggers: (opts?: { ensure?: boolean; installing?: boolean; }) => Promise<OwnerOnlyTriggerState>",
           "ownsSchemaTables: () => Promise<boolean>",
           "pageAwaitsRederive: (pageId: number) => Promise<boolean>",
@@ -2859,6 +2860,7 @@
           "private linkRead",
           "private onPoisoned",
           "private ownRawRead",
+          "private ownerGuardStatementTimeout",
           "private poisonedDiscards",
           "private poolHealth",
           "private poolIncidents",
@@ -3060,7 +3062,7 @@
           "readPageReferenceDate: (sourceId: string, slug: string) => Promise<string | null>",
           "readPageSizeRows: (sourceId: string, maxBytes: number, slugs: readonly string[] | null) => Promise<PageSizeRow[]>",
           "readPageSnapshot: (slug: string, opts?: PageSnapshotOptions) => Promise<PageSnapshot | null>",
-          "readPageSnapshotsBatch: (refs: ReadonlyArray<{ slug: string; sourceId: string; }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean; }) => Promise<PageSnapshotBatch>",
+          "readPageSnapshotsBatch: (refs: readonly { slug: string; sourceId: string; }[], opts?: PageSnapshotBatchOptions) => Promise<PageSnapshotBatch>",
           "readPageStampTimes: (slugs: string[], sourceIds: string[]) => Promise<PageStampTimeRow[]>",
           "readPageTierRef: (pageId: number) => Promise<PageTierRef | null>",
           "readPageTierRows: (ids: readonly number[]) => Promise<(PageTierRef & { id: number; })[]>",
@@ -6715,7 +6717,7 @@
           "readPageReferenceDate: (sourceId: string, slug: string) => Promise<string | null>",
           "readPageSizeRows: (sourceId: string, maxBytes: number, slugs: readonly string[] | null) => Promise<PageSizeRow[]>",
           "readPageSnapshot: (slug: string, opts?: PageSnapshotOptions) => Promise<PageSnapshot | null>",
-          "readPageSnapshotsBatch: (refs: ReadonlyArray<{ slug: string; sourceId: string; }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean; }) => Promise<PageSnapshotBatch>",
+          "readPageSnapshotsBatch: (refs: ReadonlyArray<{ slug: string; sourceId: string; }>, opts?: PageSnapshotBatchOptions) => Promise<PageSnapshotBatch>",
           "readPageStampTimes: (slugs: string[], sourceIds: string[]) => Promise<PageStampTimeRow[]>",
           "readPageTierRef: (pageId: number) => Promise<PageTierRef | null>",
           "readPageTierRows: (ids: readonly number[]) => Promise<Array<PageTierRef & { id: number; }>>",
@@ -7584,6 +7586,7 @@
           "expectedRevision?: string | null | undefined",
           "force?: boolean | undefined",
           "inline?: boolean | undefined",
+          "migrationWrite?: boolean | undefined",
           "sourceId?: string | undefined"
         ],
         "name": "PageWriteOptions"
@@ -8671,7 +8674,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; privateSourceSnapshot?: PrivateSourceSnapshot; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
@@ -9564,6 +9567,7 @@
           "tags: string[]",
           "timeline: string",
           "title: string",
+          "titleValues?: string[] | undefined",
           "type: string",
           "typeExplicit?: boolean | undefined",
           "warnings?: ParseValidationWarning[] | undefined"
@@ -9574,7 +9578,7 @@
         "kind": "type",
         "name": "ParsedMarkdownFields",
         "signature": [
-          "{ title: string; slug: string; type: PageType; tags: string[]; typeExplicit?: boolean | undefined; inferredSubtype?: { type: string; name: string; } | undefined; errors?: ParseValidationError[] | undefined; warnings?: ParseValidationWarning[] | undefined; recovery?: FrontmatterRecovery | undefined; }"
+          "{ type: PageType; title: string; tags: string[]; slug: string; typeExplicit?: boolean; inferredSubtype?: { type: string; name: string; }; titleValues?: string[]; errors?: ParseValidationError[]; warnings?: ParseValidationWarning[]; recovery?: FrontmatterRecovery; }"
         ]
       },
       {
@@ -10119,6 +10123,7 @@
           "eventNames: () => (string | symbol)[]",
           "getHandler: (name: string) => MinionHandler | undefined",
           "getMaxListeners: () => number",
+          "keepOnly: (names: string[]) => void",
           "listenerCount: <E extends string | symbol>(eventName: string | symbol, listener?: ((...args: any[]) => void) | undefined) => number",
           "listeners: <E extends string | symbol>(eventName: string | symbol) => ((...args: any[]) => void)[]",
           "off: <E extends string | symbol>(eventName: string | symbol, listener: (...args: any[]) => void) => MinionWorker",
@@ -10153,6 +10158,7 @@
           "private inFlight",
           "private jobsCompleted",
           "private launchJob",
+          "private onlyNames",
           "private opts",
           "private pausedByMarkerAnnounced",
           "private pendingClaim",
@@ -11588,7 +11594,7 @@
           "readPageReferenceDate: (sourceId: string, slug: string) => Promise<string | null>",
           "readPageSizeRows: (sourceId: string, maxBytes: number, slugs: readonly string[] | null) => Promise<sourcesImpl.PageSizeRow[]>",
           "readPageSnapshot: (slug: string, opts?: PageSnapshotOptions) => Promise<PageSnapshot | null>",
-          "readPageSnapshotsBatch: (refs: ReadonlyArray<{ slug: string; sourceId: string; }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean; }) => Promise<PageSnapshotBatch>",
+          "readPageSnapshotsBatch: (refs: readonly { slug: string; sourceId: string; }[], opts?: PageSnapshotBatchOptions) => Promise<PageSnapshotBatch>",
           "readPageStampTimes: (slugs: string[], sourceIds: string[]) => Promise<PageStampTimeRow[]>",
           "readPageTierRef: (pageId: number) => Promise<takesReads.PageTierRef | null>",
           "readPageTierRows: (ids: readonly number[]) => Promise<(takesReads.PageTierRef & { id: number; })[]>",

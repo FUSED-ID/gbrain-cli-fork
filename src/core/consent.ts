@@ -25,6 +25,7 @@ import { writeJsonDocument } from './cli-force-exit.ts';
 import { agentContractLogPath, appendBoundedJsonl, recordAgentContractEvent, type AgentContractEvent } from './agent-contract-log.ts';
 import { VERSION } from '../version.ts';
 import { gbrainPath } from './config.ts';
+import type { BrainEngine } from './engine.ts';
 import { PREAPPROVE_PAID_MAX_USD_PER_RUN, PREAPPROVE_PERSISTENT_INSTALL, preapprovalCommand, readConsentPreapprovals, type ConsentPreapprovals } from './consent-preapproval.ts';
 import { isHumanStdout, isInteractive, readLine, type LineRead } from './interaction.ts';
 import { OperationError, opError } from './ops/contract.ts';
@@ -235,7 +236,7 @@ function scheduleConfirmedDestructiveOnExit(command: string, effects: readonly E
   }
 }
 
-async function spendPostureIsTokenmax(env: ConsentEnv): Promise<boolean> {
+async function spendPostureIsTokenmax(env: ConsentEnv & Partial<Pick<BrainEngine, 'getConfig'>>): Promise<boolean> {
   if (!env.getConfig) return false;
   try {
     return normalizeSpendPosture(await env.getConfig(SPEND_POSTURE_CONFIG_KEY)) === 'tokenmax';

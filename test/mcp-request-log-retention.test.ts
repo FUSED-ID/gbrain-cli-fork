@@ -63,8 +63,9 @@ async function rollup(engine: BrainEngine): Promise<Map<string, { requests: numb
   return new Map(rows.map(r => [r.token_name, { requests: Number(r.requests), last_used_at: iso(r.last_used_at), pruned_through: iso(r.pruned_through) }]));
 }
 
-async function purgeDetails(engine: BrainEngine): Promise<Record<string, unknown>> {
-  const report = await runCycle(engine, { brainDir: mkdtempSync(join(tmpdir(), 'gb-mcp-log-cycle-')), phases: ['purge'] });
+async function purgeDetails(engine: BrainEngine, consent = false): Promise<Record<string, unknown>> {
+  // DEC-5: retention purges run only when the caller supplies explicit consent.
+  const report = await runCycle(engine, { brainDir: mkdtempSync(join(tmpdir(), 'gb-mcp-log-cycle-')), phases: ['purge'], ...(consent ? { purgeConsent: { olderThanHours: 72 } } : {}) });
   const phase = report.phases.find(p => p.phase === 'purge')!;
   expect(phase.status).not.toBe('fail');
   return phase.details;
@@ -97,7 +98,7 @@ for (const kind of testBackends()) {
       await seed(engine, 'alice-client', 'query', 2, 45);
       await seed(engine, 'alice-client', 'surface_change', 1, 120);
       expect(await readMcpLogRetentionDays(engine)).toBe(DEFAULT_MCP_LOG_RETENTION_DAYS);
-      const details = await purgeDetails(engine);
+      const details = await purgeDetails(engine, true);
       expect(details.purged_mcp_request_log_count).toBe(3);
       expect(await logCount(engine)).toBe(3);
       expect(await logCount(engine, "operation = 'surface_change'")).toBe(1);
@@ -110,7 +111,7 @@ for (const kind of testBackends()) {
       for (const offValue of ['off', '0', '', '   ']) {
         await engine.setConfig(MCP_LOG_RETENTION_KEY, offValue);
         expect(await readMcpLogRetentionDays(engine)).toBeNull();
-        const details = await purgeDetails(engine);
+        const details = await purgeDetails(engine, true);
         expect(details.purged_mcp_request_log_count).toBeUndefined();
         expect(await logCount(engine)).toBe(5);
         expect((await rollup(engine)).size).toBe(0);
@@ -134,7 +135,7 @@ for (const kind of testBackends()) {
         .map(r => [r.token_name, { requests: r.n, last_used_at: new Date(r.last as string).toISOString() }]));
 
       await engine.setConfig(MCP_LOG_RETENTION_KEY, '30');
-      const details = await purgeDetails(engine);
+      const details = await purgeDetails(engine, true);
       expect(details.purged_mcp_request_log_count).toBe(11);
       expect(await logCount(engine)).toBe(3);
       expect(await logCount(engine, "created_at < now() - interval '30 days'")).toBe(0);

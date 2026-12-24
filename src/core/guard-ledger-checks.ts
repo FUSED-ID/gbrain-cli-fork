@@ -12,7 +12,7 @@ import type { BrainEngine } from './engine.ts';
 import { FACT_INSERT_GUARD_FUNCTION_SQL } from './facts/insert-guard-schema.ts';
 import { REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL } from './facts/purge-schema.ts';
 import { FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL } from './facts/withdrawal-schema.ts';
-import { DERIVATION_SCOPE_ENTRY_FUNCTION_SQL, REFUSE_PURGING_DERIVATION_FUNCTION_SQL } from './page-body/schema.ts';
+import { DERIVATION_SCOPE_ENTRY_FUNCTION_SQL, LOCALE_CASE_FROM, REFUSE_PURGING_DERIVATION_FUNCTION_SQL } from './page-body/schema.ts';
 
 /** v350: a text only the withdrawal guards' scope-page arm holds (withdrawal-schema.ts ownedMemoryPageRowSql). */
 const SCOPE_PAGE_MARKER = "source_markdown_slug, '') = 'memory/scope'";
@@ -29,7 +29,7 @@ const LEDGER_GUARDS: ReadonlyArray<{ name: string; ledger: string; sql: string; 
   { name: 'gbrain_preserve_fact_withdrawal', ledger: 'fact_withdrawals', sql: FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, marker: SCOPE_PAGE_MARKER },
   { name: 'gbrain_guard_inserted_facts', ledger: 'fact_withdrawals', sql: FACT_INSERT_GUARD_FUNCTION_SQL, marker: SCOPE_PAGE_MARKER },
   { name: 'gbrain_mark_derivation_scope_entry', ledger: 'page_segment_derivation_purges', sql: DERIVATION_SCOPE_ENTRY_FUNCTION_SQL },
-  { name: 'gbrain_refuse_purging_derivation', ledger: 'page_segment_derivation_purges', sql: REFUSE_PURGING_DERIVATION_FUNCTION_SQL },
+  { name: 'gbrain_refuse_purging_derivation', ledger: 'page_segment_derivation_purges', sql: REFUSE_PURGING_DERIVATION_FUNCTION_SQL, marker: LOCALE_CASE_FROM },
 ];
 
 /** A guard body without its ledger check, or without its marker. */

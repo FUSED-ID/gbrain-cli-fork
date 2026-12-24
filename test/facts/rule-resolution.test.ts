@@ -118,7 +118,7 @@ for (const backend of testBackends()) {
     const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 
     async function seedSource(sourceId: string): Promise<void> {
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [sourceId]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`, [sourceId]);
     }
 
     test('PR3-11: disabled by default (false), zero recall diff, and instant env rollback', async () => {

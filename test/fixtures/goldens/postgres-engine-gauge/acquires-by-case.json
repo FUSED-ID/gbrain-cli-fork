@@ -18,9 +18,12 @@
       "raw": 1
     },
     "addTimelineEntriesBatch#default": {
-      "raw": 1
+      "raw": 1,
+      "tx": 1
     },
-    "addTimelineEntry#default": {},
+    "addTimelineEntry#default": {
+      "tx": 1
+    },
     "batchLoadEmotionalInputs#default": {},
     "batchLoadEmotionalInputs#slugs": {},
     "clearCodeTraversalCache#allSources": {
@@ -205,11 +208,21 @@
     "getVersions#metadataOnly": {},
     "getVersions#sourceId": {},
     "getVersions#sourceIds": {},
-    "insertFact#default": {},
-    "insertFact#noEntity": {},
-    "insertFact#supersedeId+embedding": {},
-    "insertFacts#default": {},
-    "insertFacts#deleteForPageFirst": {},
+    "insertFact#default": {
+      "raw": 2
+    },
+    "insertFact#noEntity": {
+      "raw": 1
+    },
+    "insertFact#supersedeId+embedding": {
+      "raw": 2
+    },
+    "insertFacts#default": {
+      "raw": 2
+    },
+    "insertFacts#deleteForPageFirst": {
+      "raw": 2
+    },
     "invalidateContentDriftEmbeddings#default": {
       "raw": 3,
       "tx": 1
@@ -346,9 +359,15 @@
     "markSourceSynced#default": {
       "raw": 1
     },
-    "mergeOntologyFact#corroborate": {},
-    "mergeOntologyFact#insert": {},
-    "mergeOntologyFact#supersede": {},
+    "mergeOntologyFact#corroborate": {
+      "raw": 2
+    },
+    "mergeOntologyFact#insert": {
+      "raw": 2
+    },
+    "mergeOntologyFact#supersede": {
+      "raw": 2
+    },
     "migrateFactsToCanonical#default": {
       "raw": 1
     },
@@ -532,7 +551,9 @@
       "raw": 4,
       "tx": 1
     },
-    "upsertEventProjection#default": {},
+    "upsertEventProjection#default": {
+      "tx": 1
+    },
     "upsertFile#default": {},
     "writeContradictionsRun#default": {}
   },

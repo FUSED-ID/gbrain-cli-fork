@@ -57,7 +57,8 @@ async function brain(engine: BrainEngine, managed: boolean): Promise<Brain> {
   const sourceId = 'gst2900-' + randomUUID().slice(0, 8);
   await disposePersistenceConsumer(engine);
   await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-  await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
+  // DEC-2: held-reply cases need a federated source so the widening guard is exercised.
+  await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES($1,$1,'{"federated":true}'::jsonb)`, [sourceId]);
   await engine.setConfig('brain.audience', 'shared');
   await engine.setConfig('think.return_unit', '');
   await registerLocalWriter(engine, 'cli');

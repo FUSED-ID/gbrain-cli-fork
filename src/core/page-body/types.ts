@@ -181,6 +181,8 @@ export interface BodyStagingInput {
 
 export interface SegmentSweepOptions {
   sourceId?: string;
+  /** Keep segments and stagings belonging to this source. */
+  excludeSourceId?: string;
   /** #10644: several sources in one sweep (the resident sweep of a managed host's owned sources). */
   sourceIds?: readonly string[];
   pageId?: number;

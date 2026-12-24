@@ -1,3 +1,4 @@
+import { workerEffectSourceEligibleSql } from './worker-source-hold.ts';
 import { randomUUID } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -12,12 +13,11 @@ import { isGitHeadPin, PARK_AFTER_FAILURES, REMOTE_AUTO_LINKS_KEY, REMOTE_MENTIO
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { recordChronicleDecision } from '../chronicle/ledger.ts';
 import { loadConfig } from '../config.ts';
-import { FACTS_DEFAULT_VISIBILITY_KEY, type FactVisibility } from '../facts/visibility.ts';
 import { PAGE_WRITE_NOTABILITY_FILTER_DEFAULT, PAGE_WRITE_NOTABILITY_FILTER_KEY, parseNotabilityFilter } from '../facts/notability-filter.ts';
 import { isConnectorIntentKind } from './connector-identity.ts';
 import { connectorFactsSession } from '../facts/retire.ts';
 import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
-import { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
+import { computeExtractableContentHash, computeFactsPolicyHash, flooredFactsVisibility, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
@@ -129,8 +129,8 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     if ((outcome.facts_backstop as { queued?: boolean } | undefined)?.queued) {
       const connector = isConnectorIntentKind(row.intent?.kind);
       const cfgKeys = connector
-        ? ['facts.extraction_enabled', FACTS_DEFAULT_VISIBILITY_KEY]
-        : ['facts.extraction_enabled', FACTS_DEFAULT_VISIBILITY_KEY, PAGE_WRITE_NOTABILITY_FILTER_KEY];
+        ? ['facts.extraction_enabled']
+        : ['facts.extraction_enabled', PAGE_WRITE_NOTABILITY_FILTER_KEY];
       const cfgRows = await tx.getConfigValues(cfgKeys);
       const cfgMap = new Map(cfgRows.map(entry => [entry.key, entry.value]));
       const enabledRaw = cfgMap.get('facts.extraction_enabled');
@@ -149,8 +149,8 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           });
         }
       } else {
-        const visRaw = cfgMap.get(FACTS_DEFAULT_VISIBILITY_KEY);
-        const visibility: FactVisibility = visRaw != null && visRaw.trim().toLowerCase() === 'world' ? 'world' : 'private';
+        // Source policy, brain default and the source, page and folder floors: the hash, the write policy and the effect carry this one value.
+        const visibility = await flooredFactsVisibility(tx, row.source_id, undefined, snapshot.page);
         const nfRaw = cfgMap.get(PAGE_WRITE_NOTABILITY_FILTER_KEY);
         const notabilityFilter = connector
           ? 'high-only'
@@ -404,6 +404,8 @@ export async function claimCoalescedGitEffects(engine: BrainEngine, hostId: stri
   deadOwners: readonly string[] = []): Promise<PersistenceEffect[]> {
   requireLegacyPart5Sql(engine, 'claimCoalescedGitEffects');
   if (limit <= 0) return [];
+  const params: unknown[] = [hostId, worktreeId, limit, [...deadOwners], JSON.stringify(claimOwner())];
+  const eligible = workerEffectSourceEligibleSql(params);
   const rows = await engine.transactionDirect(async tx => {
     await declarePersistenceProtocol(tx);
     // The worktree-wide conditions (owner, refresh fence, recovery blocks) are one
@@ -417,14 +419,14 @@ export async function claimCoalescedGitEffects(engine: BrainEngine, hostId: stri
       AND e.worktree_id=$2::uuid AND e.kind='git' AND e.data ? 'relative_path'
       AND NOT (e.data ? 'targets') AND NOT (e.data ? 'source_scan') AND NOT (e.data ? 'version')
       AND (e.state='queued' OR e.state='running' AND e.claim_expires_at<now() OR ${DEAD_OWNER_EFFECT_SQL('e', '$4')}) AND e.next_attempt_at<=now()
-      AND e.recovery IS NULL
+      AND ${eligible} AND e.recovery IS NULL
       AND NOT EXISTS (SELECT 1 FROM persistence_effects mirror
         WHERE mirror.request_id=e.request_id AND mirror.kind='withdrawal-mirror' AND mirror.state IN ('queued','running'))
       ORDER BY e.next_attempt_at,e.id LIMIT $3 FOR UPDATE OF e SKIP LOCKED)
       UPDATE persistence_effects p SET state='running',execution_token=ready.token,
       claim_owner=jsonb_build_object('token',ready.token::text,'owner',$5::text::jsonb),
       claim_expires_at=now()+interval '2 minutes',attempts=attempts+1,updated_at=now()
-      FROM ready WHERE p.id=ready.id RETURNING p.*`, [hostId, worktreeId, limit, [...deadOwners], JSON.stringify(claimOwner())]);
+      FROM ready WHERE p.id=ready.id RETURNING p.*`, params);
   }, { pipelineFirst: isPersistenceDeclaration });
   return rows.sort((a, b) => Number(a.id) - Number(b.id));
 }

@@ -271,7 +271,8 @@ describe('a local caller\'s own writes on a Rust brain still reach the owner', (
   test('a minion handler: a locally queued autopilot-cycle job writes through the owner as a local caller', () => isolated(async () => {
     await engine.executeRaw('DELETE FROM minion_jobs');
     const queue = new MinionQueue(engine);
-    const job = await queue.add('autopilot-cycle', { phases: ['orphans'] });
+    // DEC-5: the local owner path explicitly authorizes the protected job submission.
+    const job = await queue.add('autopilot-cycle', { phases: ['orphans'] }, undefined, { allowProtectedSubmit: true });
     expect((await queue.getJob(job.id))?.submission_authority?.kind).toBe('application');
     const worker = new MinionWorker(engine, { pollInterval: 10, healthCheckInterval: 0, stalledInterval: 60_000 });
     const cycle = makeAutopilotCycleHandler(client);

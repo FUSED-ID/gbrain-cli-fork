@@ -195,9 +195,12 @@ type PageLabel = { type?: string | null; frontmatter?: unknown; source_id: strin
 
 /** The visibility a remember saves into `page`: the caller's own, or the resolved default that never widens a private target. */
 async function rememberVisibility(ctx: OperationContext, call: RememberCall, page: PageLabel | null | undefined): Promise<'world' | 'private'> {
-  if (!call.visibilityDefaulted) return call.p.visibility === 'private' ? 'private' : 'world';
-  const { resolveRememberVisibility } = await import('../facts/visibility.ts');
-  return resolveRememberVisibility(ctx.engine, page && await withFolderRestricted(ctx.engine, page));
+  const { resolveRememberVisibility, resolveSourceVisibility, tightenToPage } = await import('../facts/visibility.ts');
+  const requested = call.visibilityDefaulted
+    ? await resolveRememberVisibility(ctx.engine, page && await withFolderRestricted(ctx.engine, page))
+    : call.p.visibility === 'private' ? 'private' : 'world';
+  const sourceId = typeof call.p.source_id === 'string' ? call.p.source_id : ctx.sourceId ?? 'default';
+  return tightenToPage(await resolveSourceVisibility(ctx.engine, sourceId, requested), page);
 }
 
 /** GST-2346 D1: whether the owner's default save stays on its member page: it replaces a fact there, or the target page or the brain's default keeps facts private. */
@@ -205,7 +208,7 @@ async function ownerDefaultKeptPrivate(ctx: OperationContext, sourceId: string, 
   const id = Number(replaces);
   if (replaces !== undefined && replaces !== null && Number.isSafeInteger(id) && (await ownMemberFactIds(ctx.engine, sourceId, [id])).has(id)) return true;
   const snapshot = slug ? await ctx.engine.readPageSnapshot(slug, { sourceId }) : null;
-  return await rememberVisibility(ctx, { p: {}, visibilityDefaulted: true }, snapshot && { ...withoutBody(snapshot.page), source_id: sourceId, slug: slug! }) === 'private';
+  return await rememberVisibility(ctx, { p: { source_id: sourceId }, visibilityDefaulted: true }, snapshot && { ...withoutBody(snapshot.page), source_id: sourceId, slug: slug! }) === 'private';
 }
 
 async function rememberCarry(ctx: OperationContext, call: RememberCall, page: PageLabel): Promise<RememberCarry> {
@@ -334,12 +337,16 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   let linked = inference && 'target' in inference ? inference : null;
   let entitySlug = linked?.target.slug ?? resolved?.slug ?? null;
   const { assertFactNotWithdrawn, decideReplacement, replacementVisibility } = await import('../facts/single-prepare.ts');
+  const { resolveRememberVisibility } = await import('../facts/visibility.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   const claim = storedClaim(p);
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   let plan!: Awaited<ReturnType<typeof planRememberTarget>>;
   let visibility!: 'world' | 'private';
   let heldFor: string | null = null;
+  // astra-7: the visibility asked for before the floors, and whether a floor contracted it. Admission stores it below.
+  let requestedVisibility: unknown = null;
+  let floorTightened = false;
   // A source-scoped absent identity serializes subjectless facts. Bound writers cannot use it to escape their namespace grant.
   for (;;) {
     plan = linked?.target ?? await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
@@ -347,15 +354,16 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
       ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), defaultedVisibility, { remote: ctx.remote !== false })
       : defaultedVisibility;
+    // D1: the owner's explicit visibility "world" onto a page whose facts are kept private is refused like share: true.
+    // Decided on the word the owner used, before the redirect below: the page floor has already made `visibility` private here.
+    const ownerWorldRestricted = ownerShares && !call.visibilityDefaulted && call.p.visibility !== 'private' && plan.snapshot !== null
+      && isDerivationPrivate(await withFolderRestricted(ctx.engine, { ...withoutBody(plan.snapshot.page), source_id: sourceId, slug: plan.slug }));
     // D1: a default save the page or the brain's default keeps private goes to the owner's own member page, as a member's does.
-    if (ownerShares && visibility === 'private') {
+    if (ownerShares && visibility === 'private' && !ownerWorldRestricted) {
       memberPage = ownPage; call = { p: { ...p, visibility: 'private', infer_entity: false }, visibilityDefaulted: false };
       inference = null; linked = null; entitySlug = resolved?.slug ?? null;
       plan = await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
     }
-    // D1: the owner's explicit visibility "world" onto a page whose facts are kept private is refused like share: true.
-    const ownerWorldRestricted = ownerShares && visibility === 'world' && !call.visibilityDefaulted && plan.snapshot !== null
-      && isDerivationPrivate(await withFolderRestricted(ctx.engine, { ...withoutBody(plan.snapshot.page), source_id: sourceId, slug: plan.slug }));
     if (p.share === true && visibility !== 'world' || ownerWorldRestricted) {
       throw Object.assign(verbError('invalid_params', `remember: ${p.share === true ? 'share: true' : 'visibility "world"'} cannot share a fact on ${plan.slug}, whose facts are kept private (restricted page or the brain's private fact default); nothing was saved.`,
         p.share === true ? 'Share it on a page every reader of this source can read, or drop share to keep the fact on your own page.'
@@ -374,6 +382,17 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       }
     }
     await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
+    // astra-7: the floor above may have contracted the requested domain. Keep the pre-floor
+    // identity so a world withdrawal or purge still refuses this claim forced private.
+    // A defaulted request keeps the brain default from before the source floor and the page floor,
+    // and only when that floor changed the value. A retry of this loop changes the target, so each pass decides again.
+    const preFloor = call.visibilityDefaulted ? await resolveRememberVisibility(ctx.engine, null) : null;
+    requestedVisibility = preFloor !== null && preFloor !== visibility ? preFloor : (call.visibilityDefaulted ? null : (p.visibility ?? null));
+    floorTightened = requestedVisibility !== null && requestedVisibility !== visibility;
+    if (floorTightened) {
+      // The requested domain is a second refusal identity, not a second write domain.
+      await assertFactNotWithdrawn(ctx.engine, sourceId, { ...factIntent, visibility: requestedVisibility as 'world' | 'private' }, { excludePrivate, remote: ctx.remote !== false });
+    }
     try {
       plan.binding = await resolveRememberCompanionBinding(ctx, {
         sourceId, source, slug: plan.slug, entitySlug, memberPage, p, factIntent, authority: plan.authority,
@@ -407,6 +426,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     // it, so recall's session_id filter finds single facts too. Identity only — never a trust surface.
     intent: { ...callerIntent, entity_slug: entitySlug, fence, valid_from: typeof p.valid_from === 'string' ? new Date(p.valid_from).toISOString() : null, valid_until: validUntil?.toISOString() ?? null,
       visibility, ...(call.visibilityDefaulted ? { visibility_defaulted: true } : {}), ...(scopePage ? { scope_page: true } : memberPage ? { member_page: true } : {}),
+      ...(floorTightened ? { requested_visibility: requestedVisibility } : {}),
       ...(linked ? { entity_inferred: linked.via } : {}), ...(inference && 'warning' in inference ? { entity_warning: inference.warning } : {}),
       session_id: ctx.sessionId ?? null, share_held: heldFor ?? undefined },
     authority, worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true });

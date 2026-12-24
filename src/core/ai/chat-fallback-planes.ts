@@ -18,6 +18,7 @@
  * `behavior_changes` safety notice.
  */
 import { existsSync } from 'node:fs';
+import type { BrainEngine } from '../engine.ts';
 import { configPath, isEnvDisabled, loadConfigFileOnly } from '../config.ts';
 import { parseDbChatFallbackChain } from '../config-db-merge.ts';
 import { normalizeChatFallbackChain } from './chat-fallback.ts';
@@ -61,7 +62,7 @@ export interface ConfigReader {
 }
 
 /** Read all three planes. `db` null (no engine, `--fast`) reads env and file only. Never throws. */
-export async function readChatFallbackPlanes(db: ConfigReader | null): Promise<ChatFallbackPlanes> {
+export async function readChatFallbackPlanes(db: ConfigReader | Pick<BrainEngine, 'getConfig'> | null): Promise<ChatFallbackPlanes> {
   const out: ChatFallbackPlanes = { shadowed: [], malformed: [], onRefusal: { value: false, plane: 'default' }, filePath: configPath() };
   const set: Array<{ plane: ChatFallbackPlane; chain: string[] }> = [];
   // The first plane that speaks wins, even when its value yields no chain:

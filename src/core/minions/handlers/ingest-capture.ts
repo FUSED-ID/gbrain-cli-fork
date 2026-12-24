@@ -49,6 +49,8 @@ import { authorizePageVisibility, defaultSourceMemberWriter, excludesPrivateWrit
 import type { Principal, WriteAuthority } from '../../persistence/model.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../../access/member-facts.ts';
 import { validateSlug, normalizeSlug } from '../../utils.ts';
+import { pageWriteSlug } from '../../slug-namespace.ts';
+import { importWriteSlug } from '../../import-private-route.ts';
 import { REVISION_BACKFILL_PENDING, RevisionBackfillPendingError } from '../../page-state/types.ts';
 import { appliedCaptureRequestPrefix, readAppliedCapture, recordAppliedCapture, saveAppliedCapture } from '../../ingestion/applied-captures.ts';
 import { readConfinedSnapshot, resolveConfiguredSnapshotDir, SNAPSHOT_SHA256_RE } from '../../ingestion/snapshot-store.ts';
@@ -287,7 +289,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
       throw new Error(`ingest_capture: invalid event payload: ${validationErr.message}`);
     }
 
-    const slug = captureSlug(data.slug, event);
+    let slug = captureSlug(data.slug, event);
 
     // Untrusted-payload posture. For v1, the flag is propagated for audit
     // but not enforced at this layer (see file header). Future v2 wiring
@@ -364,6 +366,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     // G6: a managed brain refuses direct writes, so its captures and tombstones go through the door (put_page /
     // delete_page), which publishes the file before the row.
     const managed = await managedPersistenceEnabled(engine);
+    slug = await importWriteSlug(engine, slug, sourceId);
     const captured = (status: IngestCaptureResult['status'], chunks: number): IngestCaptureResult => ({ slug, status, chunks,
       untrusted_payload: untrustedPayload, source_kind: event.source_kind, source_uri: event.source_uri, ...(sourceFallback ? { source_fallback: sourceFallback } : {}) });
     // GST-1856: a capture applies once per job idempotency key. A later run of the key (a stalled attempt re-run after
@@ -397,9 +400,9 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     if (sourceFallback) refuseWebhookFallback(webhookWrite, slug, sourceFallback);
     const checkWriter = (sid: string) => webhookWrite ? assertWebhookWriterMayReplace(engine, data.writer, sid, slug, effectiveContent) : Promise.resolve(undefined);
     let checkedRevision = await checkWriter(sourceId ?? 'default');
+    const doorContext = (sid: string): OperationContext => ({ engine, config: { engine: engine.kind } as OperationContext['config'], remote: false, dryRun: false, sourceId: sid, logger: { info() {}, warn() {}, error() {} } });
     const door = (operation: 'put_page' | 'delete_page', sid: string, params: Record<string, unknown>) => submitPageMutation(
-      { engine, config: { engine: engine.kind } as OperationContext['config'], remote: false, dryRun: false, sourceId: sid, logger: { info() {}, warn() {}, error() {} } },
-      { operation, params: { ...params, slug, source_id: sid } });
+      doorContext(sid), { operation, params: { ...params, slug, source_id: sid } });
 
     // #3756: tombstone → reconciler-style soft-delete (deleted_at stamp, page
     // restorable), scoped to the resolved source — never unscoped, so a
@@ -458,7 +461,20 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
       // snapshot holds then post-dates a committed run, and expected_revision refuses a run committing after it.
       const requestId = appliedKey ? `${appliedCaptureRequestPrefix(appliedKey)}${job.attempts_made}:${randomUUID()}` : undefined;
       let appliedSince: IngestCaptureResult | null = null;
-      const put = async (sid: string, request?: string) => {
+      let writtenTo = sourceId ?? 'default';
+      const { preflightPutPagePrivateWrite, removeRoutedDefaultCopy } = await import('../../ops/pages-private-preflight.ts');
+      const put = async (requested: string, request?: string) => {
+        // The door is submitPageMutation, so put_page's private route is taken here. An untrusted payload is refused a routed page, as a remote put_page is.
+        const route = await preflightPutPagePrivateWrite({ ...doorContext(requested), remote: untrustedPayload }, requested, { slug, content: effectiveContent });
+        const sent = slug;
+        if (route.routedFromSourceId) slug = validateSlug(await pageWriteSlug({ engine }, sent));
+        writtenTo = route.sourceId;
+        if (journal && !journal.sourceIds.includes(writtenTo)) journal.sourceIds.push(writtenTo);
+        const written = await putInto(writtenTo, request);
+        await removeRoutedDefaultCopy(doorContext(requested), [sent, slug], route.routedFromSourceId);
+        return written;
+      };
+      const putInto = async (sid: string, request?: string): Promise<Record<string, unknown>> => {
         const snapshot = await engine.readPageSnapshot(slug, { sourceId: sid, includeDeleted: true });
         // Checked after the snapshot the write binds to, so readers added before it are seen and any change after it refuses revision_conflict.
         await checkWriter(sid);
@@ -491,7 +507,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
       }
       // The door answers only a committed write; a pending one throws write_pending and the job retries.
       const result = managedOutcome((response.outcome ?? {}) as { noop?: boolean; chunks?: number });
-      if (appliedKey) await recordAppliedCapture(engine, appliedKey, sourceFallback ? 'default' : sourceId ?? 'default', slug, result);
+      if (appliedKey) await recordAppliedCapture(engine, appliedKey, writtenTo, slug, result);
       return result;
     }
 

@@ -1,5 +1,7 @@
 import { fenceClaimHashes, overlayWithdrawalBody } from '../facts/withdrawal-overlay.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { isDerivationPrivate, privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { parseSourceConfig } from '../sources-load.ts';
 import type { ReadQuery } from '../search/read-enrichment.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { pageHasMarkedTakeSql } from '../eligibility/sql.ts';
@@ -92,7 +94,7 @@ export function parseGlobalMarker(raw: unknown, worldOnly: boolean): GlobalPurge
  * snapshot's source and '*' purge/withdrawal markers, resolved against this text's fence rows (not the stored page's).
  */
 export async function overlayCanonicalBodies(query: ReadQuery, body: string, timeline: string, withdrawals: PageWithdrawal[],
-  global?: { sourceId: string; marker?: GlobalPurgeMarker; withdrawalMarker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
+  global?: { sourceId: string; marker?: GlobalPurgeMarker; withdrawalMarker?: GlobalPurgeMarker }, contracts = true): Promise<{ compiled_truth: string; timeline: string }> {
   const pendingPurges = global?.marker && global.marker.count > 0 ? global.marker : undefined;
   const pendingWithdrawals = global?.withdrawalMarker && global.withdrawalMarker.count > 0 ? global.withdrawalMarker : undefined;
   if (!withdrawals.length && !pendingPurges && !pendingWithdrawals) return { compiled_truth: body, timeline };
@@ -108,12 +110,27 @@ export async function overlayCanonicalBodies(query: ReadQuery, body: string, tim
     pendingPurges ? resolveGlobalPurges(query, global!.sourceId, pendingPurges, texts) : Promise.resolve([]),
   ]);
   const all = mergeResolvedWithdrawals(withdrawals, resolvedWithdrawals, resolvedPurges);
-  return { compiled_truth: overlayWithdrawalBody(body, normalized.body ?? '', all),
-    timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all) };
+  return { compiled_truth: overlayWithdrawalBody(body, normalized.body ?? '', all, contracts),
+    timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all, contracts) };
 }
 
 /**
- * One MVCC statement binds content, tags, identity and withdrawals to one revision.
+ * Whether a page contracts its world cells to private: a derivation-private page, or one whose source is not
+ * world-federated (the same literal `federated: true` rule resolveSourceVisibility applies). `config` is the
+ * sources.config value read inside the snapshot statement (null when that source row is absent). A missing or
+ * unreadable config contracts. Callers pass it only for a page that has withdrawals.
+ */
+export function pageContractsWorld(page: { type?: string | null; frontmatter?: unknown }, config: unknown): boolean {
+  if (isDerivationPrivate(page)) return true;
+  try {
+    return parseSourceConfig(config).federated !== true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * One MVCC statement binds content, tags, identity, source config and withdrawals to one revision.
  * The normalized body and timeline fingerprints feed only the withdrawal overlay,
  * so the statement computes them only for a page with withdrawals (as the batch
  * reader in page-snapshot-batch.ts does): per-line regexp over the whole body
@@ -167,6 +184,7 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
     ORDER BY (p.slug=$1) DESC, (p.source_id=$${params.length}) DESC, p.source_id ASC LIMIT 1
   ) SELECT p.*,
     (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
+    (SELECT s.config FROM sources s WHERE s.id=p.source_id) AS source_config,
     COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
     wd.snapshot_withdrawals, wd.snapshot_global_withdrawals, wd.snapshot_global_purges,
     CASE WHEN strpos(COALESCE(p.compiled_truth, ''), 'gbrain:facts:begin') > 0
@@ -206,8 +224,9 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
   ]);
   const withdrawals = mergeResolvedWithdrawals(row.snapshot_withdrawals as PageWithdrawal[], resolvedGlobalWithdrawals, resolvedGlobalPurges);
   if (!isSegmentedPage(page)) {
-    page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), withdrawals);
-    page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), withdrawals);
+    const contracts = withdrawals.length ? pageContractsWorld(page, row.source_config) : true;
+    page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), withdrawals, contracts);
+    page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), withdrawals, contracts);
   }
   return { page, tags: row.snapshot_tags as string[], revision: row.knowledge_revision == null ? REVISION_BACKFILL_PENDING : String(row.knowledge_revision),
     sourceIncarnation: String(row.source_incarnation), withdrawals, ...(globalPurges.count > 0 ? { globalPurges } : {}),

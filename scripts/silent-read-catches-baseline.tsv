@@ -416,7 +416,7 @@ src/commands/mcp-expose.ts#runPublish	catch_empty	1
 src/commands/migrate-embeddings.ts#executeMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	catch_empty	6
-src/commands/migrate-embeddings.ts#runMigrateEmbeddings	catch_empty	1
+src/commands/migrate-embeddings.ts#reportEmbeddingMigrationStatus	catch_empty	1	fork merge 0.60.881.0: the catch of runMigrateEmbeddings, moved with the status report
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	capability_refusal_swallowed	2
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	catch_empty	1
 src/commands/migrate-engine.ts#copyPageLinksToTarget	capability_refusal_swallowed	1
@@ -1134,7 +1134,7 @@ src/core/imessage/imessage-source.ts#runIMessageSyncInner	promise_catch_empty	1
 src/core/import-checkpoint.ts#clearCheckpoint	catch_empty	1
 src/core/import-checkpoint.ts#loadCheckpoint	catch_empty	1
 src/core/import-file.ts#importFromContent>importScreened	promise_catch_empty	1
-src/core/import-file.ts#importFromContent>importScreened<anon@4><anon@2>	catch_empty	1
+src/core/import-file.ts#importFromContent>importScreened<anon@5><anon@2>	catch_empty	1	fork merge 0.60.881.0: the anon@4 row; the private route adds one closure before it
 src/core/import-file.ts#importFromContent>importScreened>applyPrepared	promise_catch_empty	1
 src/core/import-file.ts#importImageFile>spec.after	catch_empty	1
 src/core/import-file.ts#loadBrainTimeZone	promise_catch_empty	1
@@ -1586,10 +1586,15 @@ src/core/postgres-engine/init-schema-lock.ts#assertSchemaLockHeld	promise_catch_
 src/core/postgres-engine/init-schema-lock.ts#holdSchemaMigrationTransactionLock	promise_catch_empty	1
 src/core/postgres-engine/init-schema-lock.ts#holdSchemaMigrationTransactionLock>tryLock	promise_catch_empty	1
 src/core/postgres-engine/keyword-statement-timeout.ts#loadKeywordStatementTimeout	promise_catch_empty	1
+src/core/postgres-engine/owner-guard-statement-timeout.ts#loadOwnerGuardStatementTimeout	promise_catch_empty	1	fork merge 0.60.881.0: an unreadable config table yields the default guard timeout
 src/core/postgres-engine/pool-stats.ts#enginePoolStats	catch_empty	1
 src/core/postgres-engine/pool-stats.ts#poolHealthSnapshot	catch_empty	1
 src/core/postgres-engine/schema-lock-timeout.ts#withSchemaLockTimeout	promise_catch_empty	1
 src/core/postgres-engine/search-settings.ts#withSearchSettings	promise_catch_empty	1
+src/core/private-source-routing.ts#configuredPrivateSource	catch_empty	1	fork merge 0.60.881.0: private source routing (D1): an engine without the config read uses the default private source id
+src/core/private-source-routing.ts#diskPolicyFromSource	catch_empty	1	fork merge 0.60.881.0: private source routing (D1): an unreadable policy file is no policy, and arming then refuses
+src/core/private-source-routing.ts#hasLivePageInSource	catch_empty	1	fork merge 0.60.881.0: private source routing (D1): an unread page counts as absent
+src/core/private-source-routing.ts#readCollisionAllowlistSlugs	catch_empty	1	fork merge 0.60.881.0: private source routing (D1): an unreadable allowlist allows nothing
 src/core/questions/auto-think-migration.ts#migrateAutoThinkToPins>read	promise_catch_empty	1
 src/core/questions/phase.ts#numberConfig	promise_catch_empty	1
 src/core/questions/phase.ts#runPhaseStandingQuestions	promise_catch_empty	1

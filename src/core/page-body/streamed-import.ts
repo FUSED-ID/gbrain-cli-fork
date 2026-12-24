@@ -74,7 +74,10 @@ import { hasMalformedPathSegment, slugifyCodePath, slugifyPath } from '../sync.t
 import { addCodeReferenceLinks } from '../engine-sql/links.ts';
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { sanitizeText } from '../batch-rows.ts';
-import { applySegmentedBody, sealSegmentedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
+import { refusePrivateRoute } from '../import-private-route.ts';
+import { pageNames } from '../private-route-names.ts';
+import { pageWriteSlug } from '../slug-namespace.ts';
+import { applySegmentedBody, enforcePrivateSegmentedWrite, sealSegmentedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
 import { buildSegmentedProjection } from './projection.ts';
 import { prepareSegmentedBody, segmentWriteScope, utf8Prefix, type SegmentedStagingOwner } from './ingest.ts';
 import { readGarbageCollector } from './segment-blocks.ts';
@@ -375,7 +378,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     slug = parsed.slug;
     logSlugFallback(slug, relativePath, expectedSlug ? 'normalization-equivalent identity restore' : 'path slugified empty');
   }
-  slug = opts.coordinated?.slug ?? slug;
+  slug = opts.coordinated?.slug ?? await pageWriteSlug({ engine }, slug, sourceId);
   if (hasGuardrails()) return hold(slug, size, 'a registered guardrail reads the whole payload');
   if (scan.bodyFlags.has_nul) return hold(slug, size, 'NUL bytes change the stored size the content gate measures');
   const drift = { changed: false };
@@ -392,6 +395,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   const body: BodyPiece[] = [...scan.truth, ...(scan.timelineBytes ? [{ text: '\n' }, ...scan.timeline] : [])];
   const sample = [0, Math.floor((bodyBytes - JUNK_SAMPLE_CHARS) / 2), bodyBytes - JUNK_SAMPLE_CHARS];
   const windows = await Promise.all(sample.map(from => bodyWindow(body, read, from, JUNK_SAMPLE_CHARS)));
+  await refusePrivateRoute(engine, sourceId, slug, pageNames(parsed));
   const disposition = await settleContentDisposition(engine, { ...parsed, compiled_truth: windows.join(''), timeline: '' },
     { slug, sourceId, stripped: false, writeGate, bodyBytes, defaultBytesBlock: input.policy.maxBytes });
   const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
@@ -473,6 +477,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     content_author: opts.content_author !== undefined ? opts.content_author : opts.content?.provenance?.ingested_via ?? null };
   const refs = prepared.body.body_flags.has_protected ? [] : [...codeRefs.refs.values()];
   const apply = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
+    await enforcePrivateSegmentedWrite(tx, sourceId, slug, meta);
     if (existing) await tx.createVersion(slug, preimage ? { sourceId, ...opts.history, preimage } : { sourceId, ...opts.history });
     const result = await applySegmentedBody(tx, { slug, sourceId, pageId: live?.id ?? null, prepared, meta, promotion: live?.storage === 'inline', retireMaxRows: input.policy.flipRetireMaxRows });
     await tx.updatePageContextualRetrievalState(slug, sourceId, mode, corpusGeneration);

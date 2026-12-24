@@ -71,6 +71,8 @@ import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.
 import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
 
 interface PreparedMutationBase {
+  /** Source inventory stamp captured by the read-only sync screen. */
+  privateSourceStamp?: string;
   sourceExclusive?: boolean;
   /** Always-loaded core writes: source rows locked FOR UPDATE in id order (core-guard.ts lockCoreSources). */
   exclusiveSources?: readonly string[];

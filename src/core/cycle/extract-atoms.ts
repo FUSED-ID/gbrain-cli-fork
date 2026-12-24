@@ -61,6 +61,7 @@
 import { observationDateLine, observationDateRule } from '../ai/date-grounding.ts';
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import type { BrainEngine, LinkBatchInput } from '../engine.ts';
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP, protectedSlugExclusionSql, protectedSlugSqlPatterns } from '../persistence/protected-binder-pages.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { ProgressReporter } from '../progress.ts';
@@ -430,7 +431,8 @@ export async function discoverExtractablePages(
       AND COALESCE(p.frontmatter->>'imported_from', '') <> 'markdown-greenfield' AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
       ${RAW_SOURCE_HOLDER_EXCLUSION_SQL} AND ${minCompiledTruthChars('$3')}
       AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL} ${PAGE_SCAN_STATE_EXCLUSION_SQL} ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
-      ${connectorExclusion} ${SOURCE_ATOM_OPT_OUT_SQL} ${heldAtomInputExclusionSql('$5')} ${hasFilter ? 'AND p.slug = ANY($6::text[])' : ''}`;
+      ${connectorExclusion} ${SOURCE_ATOM_OPT_OUT_SQL} ${heldAtomInputExclusionSql('$5')} ${hasFilter ? 'AND p.slug = ANY($6::text[])' : ''}
+      ${protectedSlugExclusionSql('p.slug', hasFilter ? 7 : 6)}`;
   // #10486: two bounded LIMIT subqueries interleave newest and oldest pages without starving older backlog or scanning with ROW_NUMBER().
   const sql = `SELECT * FROM ((SELECT ${cols}, 0 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at DESC, p.id DESC LIMIT (($4::int + 1) / 2))
     UNION ALL
@@ -438,6 +440,7 @@ export async function discoverExtractablePages(
   try {
     const params: unknown[] = [sourceId, await resolveExtractableTypes(), MIN_PAGE_CHARS_FOR_EXTRACTION, limit, await currentHoldIds(engine, 'atom')];
     if (hasFilter) params.push(affectedSlugs);
+    params.push(protectedSlugSqlPatterns()); // LGV ruling 2026-11-24: protected Binder pages are not extractable
     const raw = await engine.executeRaw<{ id: number; knowledge_revision: string; source_incarnation: string; slug: string; content_hash: string; updated_ms: number; side: number }>(sql, params);
     const newest = raw.filter(r => Number(r.side) === 0).sort((a, b) => Number(b.updated_ms) - Number(a.updated_ms) || Number(b.id) - Number(a.id));
     const oldest = raw.filter(r => Number(r.side) === 1).sort((a, b) => Number(a.updated_ms) - Number(b.updated_ms) || Number(a.id) - Number(b.id));
@@ -506,7 +509,8 @@ export async function countExtractAtomsBacklog(
            ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamed})
            ${connectorExclusion}
            ${sourcePolicy}
-           ${heldAtomInputExclusionSql('$5')}`
+           ${heldAtomInputExclusionSql('$5')}
+           ${protectedSlugExclusionSql('p.slug', 6)}`
       : `SELECT COUNT(*) AS cnt FROM pages p
          WHERE p.type = ANY($1::text[])
            AND p.deleted_at IS NULL
@@ -520,12 +524,13 @@ export async function countExtractAtomsBacklog(
            ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamed})
            ${connectorExclusion}
            ${sourcePolicy}
-           ${heldAtomInputExclusionSql('$4')}`;
+           ${heldAtomInputExclusionSql('$4')}
+           ${protectedSlugExclusionSql('p.slug', 5)}`;
     const extractableTypes = await resolveExtractableTypes();
     const maxInputChars = await resolveExtractAtomsInputCap(engine);
     const params = scoped
-      ? [sourceId, extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds]
-      : [extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds];
+      ? [sourceId, extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds, protectedSlugSqlPatterns()]
+      : [extractableTypes, MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, holdIds, protectedSlugSqlPatterns()];
     const rows = await engine.executeRaw<{ cnt: string | number }>(sql, params, { signal: opts.signal });
     return Number(rows[0]?.cnt ?? 0);
   } catch (err) {
@@ -826,7 +831,10 @@ export async function runPhaseExtractAtoms(
     transcriptItems.push({ kind: 'transcript', filePath: t.filePath, content: t.content, contentHash: t.contentHash, transcriptKey: transcriptKeys.get(t.filePath) });
   }
   const pageItems: WorkItem[] = [];
+  // LGV ruling 2026-11-24: a protected Binder page gets no atom writes and no scan stamp.
+  const protectedSkipped: Array<{ slug: string; skipped: typeof PROTECTED_BINDER_SKIP }> = [];
   for (const p of pages) {
+    if (isProtectedBinderPage(p.slug)) { protectedSkipped.push({ slug: p.slug, skipped: PROTECTED_BINDER_SKIP }); continue; }
     if (seenHashes.has(p.contentHash)) { duplicatesSkipped++; continue; }
     seenHashes.add(p.contentHash);
     pageItems.push({ kind: 'page', ...p });
@@ -1459,6 +1467,7 @@ export async function runPhaseExtractAtoms(
       write_pending: writesPending,
       held_failed: heldFailed,
       input_truncated: inputTruncated,
+      protected_skipped: protectedSkipped,
       failures,
       ...(managed ? { write_requests: writeRequests } : {}),
       ...(abortedGlobalError ? { aborted_global_error: abortedGlobalError } : {}),

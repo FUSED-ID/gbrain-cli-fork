@@ -27,7 +27,8 @@
  * scoped keyword count and keyword-mode page reads (countKeywordPages,
  * searchKeywordPages): 27 and 27. Wave B PR 2 lane X adds keywordBoundedRead
  * (an unscoped read in one transaction under the keyword statement bound,
- * for the segmented-region read): 33 and 33.
+ * for the segmented-region read): 33 and 33. The fork adds ownerGuardBoundedRead (the timeline owner guard's read,
+ * unscoped as keywordBoundedRead is: app.scopes '*' in one transaction, under its own statement bound): 43 and 42.
  * The golden pins the exact numbers.
  */
 
@@ -185,8 +186,9 @@ describe('EO4 RLS scope inventory (master)', () => {
     const scoping = astScoping(capture.ast);
 
     const callSites = Object.values(capture.ast).reduce((a, m) => a + m.directCallSites, 0);
-    expect(callSites).toBe(42);
-    expect(Object.values(capture.ast).filter((m) => m.directCallSites > 0).length).toBe(41);
+    // 42 and 41 upstream; ownerGuardBoundedRead (fork) is one more method with one more direct call site.
+    expect(callSites).toBe(43);
+    expect(Object.values(capture.ast).filter((m) => m.directCallSites > 0).length).toBe(42);
 
     const byMethod = new Map<string, RuntimeObservation[]>();
     for (const [key, obs] of Object.entries(capture.runtime)) {

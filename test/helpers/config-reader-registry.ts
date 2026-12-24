@@ -93,6 +93,9 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'shared_skills.migration.v1.', prefix: true, reason: 'shared-skills migration checkpoints per source incarnation' },
   { key: 'shared_skills.migration.v1', reason: 'the shared-skills migration report the 0.53.0 migration writes and apply-migrations --list / doctor read for host work (#6796)' },
   { key: 'shared_skills.bridge_owner.v1.', prefix: true, reason: 'shared-brain bridge ownership claims' },
+  { key: 'contextual_retrieval.mode', reason: 'legacy per-page contextual retrieval mode read by page-state projections; the user-facing setting is search.contextual_retrieval' },
+  { key: 'privacy.private_source_id', reason: 'D1 private-source designation read by private-source-routing.ts; set by sources provision-private-routing, not by config set' },
+  { key: 'routing.private_source_id', reason: 'D1 private-source designation read by private-source-routing.ts; set by sources provision-private-routing, not by config set' },
 ];
 
 /**
@@ -196,12 +199,16 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
   // Caller-supplied sync-admission config key, paired with its checkpoint operation and fingerprint.
   { file: 'src/core/rust-engine/store-members/doctor-checkpoints.ts', expr: 'key', why: P },
-  { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
-  { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
+  // Backfill checkpoint key (checkpointKey(), under the internal backfill. prefix), read through the Rust store handle.
+  { file: 'src/core/rust-engine/store-members/link-temporal.ts', expr: 'key', why: P },
+  { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'key', why: P },
+  { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'key', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'key', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'input.configKey ?? RETURN_UNIT_CONFIG_KEY', why: 'per-op return-unit key option (search. prefix), else the registered default' },
   { file: 'src/core/search/mode.ts', expr: 'k', why: P },
   { file: 'src/core/search/page-rank-cut.ts', expr: 'key', why: P },
+  // The registered search.vector_bounded_fallback, read through a savepoint handle parameter.
+  { file: 'src/core/search/vector-fallback-admission.ts', expr: 'VECTOR_BOUNDED_FALLBACK_KEY', why: P },
   { file: 'src/core/skillopt/cycle-phase.ts', expr: 'key', why: P },
   { file: 'src/core/skillpack/preconditions.ts', expr: 'key', why: 'skillpack precondition config:<key>: the skill names the key' },
   { file: 'src/core/sync-config-keys.ts', expr: 'key', why: P },

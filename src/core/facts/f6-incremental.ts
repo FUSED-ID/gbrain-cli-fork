@@ -24,7 +24,7 @@
  *     `prepared-maintenance.ts` keeps its trusted-CLI-only boundary unchanged.
  *   - Authorization is bound to the committed page identity/revision and
  *     re-verified under the per-page advisory lock together with page exclusions
- *     (`wiki/agents/`, quarantined, `dream_generated: true`, `facts_backstop: false`,
+ *     (`wiki/agents/`, protected Binder pages, quarantined, `dream_generated: true`, `facts_backstop: false`,
  *     `conversation_parseable: false`, and non-conversation types).
  *   - Fail-open: provider outages, keyless setups, budget exhaustion, malformed
  *     caps, and timeouts never fail or roll back the committed page write.
@@ -51,6 +51,7 @@ import {
 } from './conversation-types.ts';
 import type { WriteAuthority, WriteRequest } from '../persistence/model.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from '../persistence/protected-binder-pages.ts';
 import { derivedExtractionSkip } from '../persistence/derived-extraction-gate.ts';
 import { authorizeFactsBackstop } from '../persistence/effect-facts.ts';
 import { currentVerifiedLocalWriter, withRegisteredLocalWriter, type VerifiedLocalWriter } from '../persistence/identity.ts';
@@ -276,8 +277,11 @@ async function runIncrementalF6ForSlugs(
     signal?: AbortSignal;
   },
 ): Promise<F6IncrementalResult> {
-  const { sourceId, slugs, deadlineAtMs } = opts;
-  if (slugs.length === 0) return { ran: false, skipped: 'no_slugs' };
+  const { sourceId, deadlineAtMs } = opts;
+  if (opts.slugs.length === 0) return { ran: false, skipped: 'no_slugs' };
+  // LGV ruling 2026-11-24: no facts are extracted from a protected Binder page; the other pages of the batch still run.
+  const slugs = opts.slugs.filter(slug => !isProtectedBinderPage(slug));
+  if (slugs.length === 0) return { ran: false, skipped: PROTECTED_BINDER_SKIP };
   if (opts.signal?.aborted) return { ran: false, skipped: 'aborted' };
   if (Date.now() >= deadlineAtMs) return { ran: false, skipped: 'wait_budget_exhausted' };
 
@@ -363,7 +367,7 @@ async function runIncrementalF6ForSlugs(
                 if (expected.revision != null && revision !== expected.revision) return false;
               }
               const fm = currentPage.frontmatter ?? {};
-              if (currentPage.slug.startsWith('wiki/agents/')) return false;
+              if (currentPage.slug.startsWith('wiki/agents/') || isProtectedBinderPage(currentPage.slug)) return false;
               if (isQuarantined(fm) || fm.dream_generated === true || isFrontmatterFlagOff(fm.facts_backstop)) return false;
               if (disableSidecarRead && extractRawTranscriptPath(currentPage) !== null) return false;
               return isConversationFactsEligiblePage(currentPage, concreteTypes, strict);

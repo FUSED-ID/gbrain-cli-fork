@@ -16,6 +16,7 @@ import { authorizeStoredRequest, authorizeWrite } from './authority.ts';
 import { completeEffect } from './effect-journal.ts';
 import { guardEffectSource } from './effect-recovery.ts';
 import { derivedExtractionSkip } from './derived-extraction-gate.ts';
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from './protected-binder-pages.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { probeDerivedCoverageSchemaSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
@@ -133,6 +134,8 @@ async function bodyAlreadyOffered(engine: BrainEngine, slug: string, page: Parse
  * `before` is the page as this write found it (null for a new page).
  */
 export async function prepareFactsBackstop(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null): Promise<FactsBackstopStatus> {
+  // LGV ruling 2026-11-24: the publication settles a protected Binder page's coverage as skipped, so it never stays pending.
+  if (isProtectedBinderPage(row.slug)) return { skipped: PROTECTED_BINDER_SKIP };
   const confined = derivedExtractionSkip(row.authority);
   if (confined) return { skipped: confined };
   if (skipsGuestNote('facts_backstop', await isGuestWrite(engine, row.source_id, row.intent))) return { skipped: 'guest_source' };
@@ -187,15 +190,17 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     if (!current || current.state !== 'running' || current.execution_token !== effect.execution_token) return;
     const snapshot = effect.data.slug ? await tx.readPageSnapshot(effect.data.slug, { sourceId: effect.source_id }) : null;
     if (!snapshot || snapshot.page.id !== effect.data.page_id || snapshot.revision !== effect.revision) skipped ??= 'superseded';
+    // An effect queued for a Binder page before the guard queues no job, and its pending coverage settles below.
+    if (effect.data.slug && isProtectedBinderPage(effect.data.slug)) skipped ??= PROTECTED_BINDER_SKIP;
     if (!(await isFactsExtractionEnabled(tx))) skipped ??= 'extraction_disabled';
     if (skipped) {
-      if (skipped === 'extraction_disabled' && effect.data.page_id != null && effect.revision) {
+      if ((skipped === 'extraction_disabled' || skipped === PROTECTED_BINDER_SKIP) && effect.data.page_id != null && effect.revision) {
         const { clearStaleFactsAuthorityOnSkipSql } = await import('../engine-sql/derived-coverage.ts');
         const { isMissingDerivedCoverageSchemaError } = await import('../facts/durable-coverage.ts');
         await clearStaleFactsAuthorityOnSkipSql(tx, {
           pageId: Number(effect.data.page_id),
           revision: effect.revision,
-          reason: 'extraction_disabled',
+          reason: skipped,
           inTransaction: true,
           ...(snapshot && !snapshot.page.deleted_at ? { lockedPage: { id: Number(snapshot.page.id), knowledgeRevision: snapshot.revision, deletedAt: null } } : {}),
         }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });

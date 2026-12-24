@@ -496,6 +496,13 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         return new Response(null, { status: 204, headers: corsHeaders(origin) });
       }
 
+      // No URI templates exist; answer empty instead of unknown_method so
+      // clients that probe this on connect do not warn (parity with the SDK transport).
+      if (method === 'resources/templates/list') {
+        logRequest(auth.tokenName!, method, 'success', Date.now() - startedMs);
+        return Response.json({ jsonrpc: '2.0', id, result: { resourceTemplates: [] } }, { headers: corsHeaders(origin) });
+      }
+
       if (method === 'resources/list' || method === 'resources/read') {
         const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http',
           auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));

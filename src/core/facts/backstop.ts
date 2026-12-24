@@ -37,6 +37,7 @@
  * commit 13 wires it.
  */
 
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from '../persistence/protected-binder-pages.ts';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
@@ -207,7 +208,7 @@ export type FactsBackstopResult =
       mode: 'queue';
       enqueued: boolean;
       queueDepth: number;
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | 'protected_binder_page' | `eligibility_failed:${string}`;
     }
   | {
       mode: 'inline';
@@ -217,7 +218,7 @@ export type FactsBackstopResult =
       fact_ids: number[];
       entity_slugs?: string[];
       write_requests?: WriteReceipt[];
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'protected_binder_page' | `eligibility_failed:${string}`;
       /** Set when the LLM extraction step failed non-transport-fatally (see runPipelineWithBody). */
       skipped_reason?: import('./extract.ts').ExtractFailureReason;
       /** #5575 B3: rows the write gate flagged, held or rejected (unmanaged path). */
@@ -402,6 +403,13 @@ export async function runFactsBackstop(
 ): Promise<FactsBackstopResult> {
   const mode = ctx.mode ?? 'queue';
 
+  // LGV ruling 2026-11-24: no facts are extracted from a protected Binder page.
+  if (isProtectedBinderPage(parsedPage.slug)) {
+    return mode === 'queue'
+      ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped: PROTECTED_BINDER_SKIP }
+      : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: PROTECTED_BINDER_SKIP };
+  }
+
   // --- Eligibility + kill-switch gates (run before any LLM cost) ---
   const { isFactsExtractionEnabled } = await import('./extract.ts');
   const enabled = await isFactsExtractionEnabled(ctx.engine);
@@ -419,7 +427,16 @@ export async function runFactsBackstop(
       : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
   }
   // Facts extracted from a private page stay private, whatever the caller or the brain default says.
-  const { tightenToStoredPage } = await import('./visibility.ts');
+  // Stage one resolves caller, source policy, and brain default. Stage two
+  // applies both floors. Repeating this before worker execution rechecks the
+  // current source and page state for queued jobs.
+  const { resolveSourceVisibility, tightenToPage, tightenToStoredPage } = await import('./visibility.ts');
+  const sourceVisibility = await resolveSourceVisibility(ctx.engine, ctx.sourceId, ctx.visibility);
+  const visibility = tightenToPage(sourceVisibility, parsedPage);
+  ctx = { ...ctx, visibility };
+  // GBRA-218 (A2): the STORED page's floor has the last word — an engine-aware
+  // recheck of the page's current visibility for queued jobs (a page that went
+  // private after enqueue can never write world facts).
   if (await tightenToStoredPage(ctx.engine, ctx.sourceId, 'world', parsedPage) === 'private') ctx = { ...ctx, visibility: 'private' };
   const { managedPersistenceEnabled } = await import('../persistence/ownership.ts');
   if (await managedPersistenceEnabled(ctx.engine)) {
@@ -475,11 +492,10 @@ export async function runFactsBackstop(
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
         const minions = new MinionQueue(ctx.engine);
-        // [ENG-8] Caller-unset visibility resolves the brain default HERE
-        // (not in the long-lived worker) so the durable payload carries the
-        // visibility that was in force at write time.
-        const { resolveDefaultVisibility } = await import('./visibility.ts');
-        const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
+        // [ENG-8] ctx.visibility was resolved and floored above, so the policy hash,
+        // the write policy and the durable payload carry the one visibility that was
+        // in force at write time.
+        const resolvedVis = ctx.visibility ?? 'private';
         const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
         let liveBodyForHash = parsedPage.compiled_truth;
         if (pageRow && !pageRow.page.deleted_at) {
@@ -1314,6 +1330,7 @@ async function runPipelineBodyInner(
   }
 
   for (const { f, resolvedSlug, resolutionSource } of legacyBucket) {
+    if (resolvedSlug && isProtectedBinderPage(resolvedSlug)) continue; // LGV ruling 2026-11-24: no DB-only fact rows on a Binder page
     const newFact: NewFact = {
       fact: f.fact,
       kind: f.kind,
@@ -1385,6 +1402,7 @@ async function runPipelineBodyInner(
       derivation,
     );
 
+    if (result.protectedSkipped) continue; // LGV ruling 2026-11-24: facts about a protected Binder page are dropped, never routed to a DB-only fallback.
     if (result.fenceWriteFailed) {
       // Fence parse-validate rejected the .tmp; .tmp stays as
       // quarantine. The JSONL log is the operator surface. Treat

@@ -109,6 +109,9 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_THIN_CLIENT_NAME', 'GBRAIN_TAILSCALE_LOGIN_TIMEOUT_MS', 'GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_ADMIN_TOKEN',
   'GBRAIN_OPENCLAW_GATEWAY_URL', 'GBRAIN_OPENCLAW_GATEWAY_TOKEN',
   'GBRAIN_PG_ALLOW_MD5_AUTH', 'GBRAIN_FACTS_NON_NAME_TOKENS',
+  // Binder write guard (protected-binder-pages.ts): read only by the worker, maintenance admission and apply, fact, atom and chronicle writers
+  // and extractors, coverage discovery, ghost repair and the jobs start log. No socket read op calls it, so neither can change a socket read (M8, Fable M346 F2).
+  'GBRAIN_PROTECTED_BINDER_GUARD', 'GBRAIN_PROTECTED_SLUG_PATTERNS',
   // Opt-in usage telemetry: only the telemetry client reads these, after a command ends; no read's answer depends on them.
   'GBRAIN_TELEMETRY', 'GBRAIN_TELEMETRY_KEY', 'GBRAIN_TELEMETRY_SOURCE', 'GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY',
   // Rust engine addon path: only the addon loader reads it, and no read path calls the loader yet.
@@ -148,6 +151,8 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_SERVE_TEARDOWN_WAIT_MS',
   // Opt-in external OIDC resource-server configuration for HTTP /mcp (GST-6451); never alters a local CLI socket read.
   'GBRAIN_OIDC_CONFIG',
+  // Write-boundary routing only (private-source-routing.ts), plus the constant that holds the slug-rewrite env name.
+  'GBRAIN_PRIVACY_ALLOWLIST_PATH', 'GBRAIN_PRIVATE_SOURCE_ID', 'GBRAIN_SLUG_NAMESPACE_REWRITES_ENV',
 ]);
 
 describe('identity', () => {

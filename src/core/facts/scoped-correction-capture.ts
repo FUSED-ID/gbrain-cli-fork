@@ -19,7 +19,8 @@ import {
 import { redactFindings } from '../secret-scan.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { detectInstructionLike, normalizeForGate } from '../write-gate.ts';
-import { saveScopedCorrection } from './rule-resolution.ts';
+import { isProtectedBinderPage, PROTECTED_BINDER_SKIP } from '../persistence/protected-binder-pages.ts';
+import { flooredRuleVisibility, saveScopedCorrection } from './rule-resolution.ts';
 import {
   classifyRuleAuthority,
   normalizeScopeIdentifier,
@@ -719,7 +720,10 @@ async function executeCaptureLocked(
     }
   }
 
-  if (targetRow && targetRow.visibility !== requestedVis) {
+  // P4: the row is stored at the floored visibility, so the receipt names that one, and a rule an earlier floor narrowed can still be replaced.
+  const storedVis = await flooredRuleVisibility(engine, sourceId, requestedVis, normEntity || null);
+  const replacesFloored = targetRow !== null && targetRow.visibility !== requestedVis && targetRow.visibility === storedVis;
+  if (targetRow && targetRow.visibility !== requestedVis && !replacesFloored) {
     return {
       status: 'permission_denied',
       error_code: 'visibility_mismatch',
@@ -751,7 +755,7 @@ async function executeCaptureLocked(
       disposition: normalizedInput.disposition,
       scope,
       entity_slug: normEntity || null,
-      visibility: requestedVis,
+      ...(replacesFloored ? { visibility: normalizedInput.visibility } : { visibility: requestedVis }), // unset by the caller: the world default, floored and compared at its floored value
       provenance: normalizedInput.provenance,
       valid_from: normalizedInput.valid_from,
       owner_confirmed: true,
@@ -765,7 +769,7 @@ async function executeCaptureLocked(
       fact_id: saved.id,
       superseded_fact_id: targetRow ? targetRow.id : null,
       rule_ref: ruleRef,
-      visibility: requestedVis,
+      visibility: storedVis,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -884,6 +888,16 @@ export async function captureScopedCorrection(
         next: 'ask_user',
         why: 'Use visibility "private" for owner_direct corrections, or choose audience_scope "world" for shared rules.',
       },
+    };
+  }
+
+  // LGV ruling 2026-11-24: refused before the lease and the scan, as saveScopedCorrection would refuse the row.
+  if (normEntity && isProtectedBinderPage(normEntity)) {
+    return {
+      status: 'permission_denied',
+      error_code: PROTECTED_BINDER_SKIP,
+      message: `${normEntity} is a protected Binder page; the rule was not saved.`,
+      fix: { next: 'ask_user', why: 'Edit the Binder page by hand, or save the rule without naming the page as its entity.' },
     };
   }
 

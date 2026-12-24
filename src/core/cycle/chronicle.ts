@@ -21,6 +21,7 @@
  * explicit `chronicle.job_budget_usd` with an unpriced model refuses with the
  * no_pricing guidance; a default cap on an unpriced model warns and runs.
  */
+import { protectedSlugExclusionSql, protectedSlugSqlPatterns } from '../persistence/protected-binder-pages.ts';
 import type { BrainEngine } from '../engine.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import type { PhaseResult, PhaseStatus } from '../cycle.ts';
@@ -74,6 +75,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
        FROM pages p
       WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz
         AND p.type <> 'event' AND p.slug NOT LIKE 'life/%'
+        ${protectedSlugExclusionSql('p.slug', 8)}
         AND ((NOT ${retiredPageSql('p')} AND (p.type = ANY($3::text[]) OR p.slug LIKE ANY($4::text[])))
           OR EXISTS (SELECT 1 FROM chronicle_page_state e
             WHERE e.page_id=p.id AND e.state='extracted' AND cardinality(e.event_hashes) > 0))
@@ -86,7 +88,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
               WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
                 AND newer.state='extracted' AND cardinality(newer.event_hashes) > 0 AND newer.updated_at > c.updated_at)))
       ORDER BY p.updated_at, p.id LIMIT $6`,
-    [sourceId, ctx.activatedAt.toISOString(), [...CHRONICLE_TYPES], prefixes, CHRONICLE_EXTRACTOR_VERSION, DISCOVERY_PER_SOURCE, [...RETIRE_REASONS]]);
+    [sourceId, ctx.activatedAt.toISOString(), [...CHRONICLE_TYPES], prefixes, CHRONICLE_EXTRACTOR_VERSION, DISCOVERY_PER_SOURCE, [...RETIRE_REASONS], protectedSlugSqlPatterns()]);
   if (ctx.dryRun) return pages.length;
   for (const page of pages) {
     const base = { sourceId, pageId: Number(page.id), contentHash: page.content_hash, slug: page.slug, trigger: 'auto' as const };

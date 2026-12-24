@@ -1,5 +1,7 @@
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
+import { routeMarkdownImport } from './import-private-route.ts';
 import { legacyImportHold } from './persistence/legacy-slug-put.ts';
+import type { PrivateSourceSnapshot } from './private-source-routing.ts';
 import { suffixedFrontmatterSlugHold } from './persistence/suffixed-slug.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from './persistence/readers-request.ts';
@@ -64,7 +66,7 @@ import {
 } from './embedding-context.ts';
 import { writePageAliases } from './mentions/pass.ts';
 import { readMentionPolicy } from './mentions/policy.ts';
-import { warnOncePerProcess, validateSlug, contentHash, contentHashLegacy, ATOMS_SCAN_HASH_KEY } from './utils.ts';
+import { warnOncePerProcess, normalizeSlug, validateSlug, contentHash, contentHashLegacy, ATOMS_SCAN_HASH_KEY } from './utils.ts';
 import { decorateEmbeddingDimError } from './embedding-dim-check.ts';
 import { embeddingSendBlocked } from './embedding-disabled.ts';
 import { resolveImportContextualMode } from './import-contextual-mode.ts';
@@ -335,6 +337,8 @@ export async function importFromContent(
     /** #11182: `storage.db_only` file imports preserve omitted managed fences (`## Takes`/`## Facts`/`## Links`) from the stored DB page. */
     preserveDbOnlyFences?: boolean;
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
+    /** One per-slice source inventory used by the read-only convergence screen. */
+    privateSourceSnapshot?: PrivateSourceSnapshot;
   } & ImportFenceOptions = {},
 ): Promise<ImportResult> {
   // Normalize BEFORE any tx write: putPage lowercases via validateSlug but
@@ -351,7 +355,7 @@ export async function importFromContent(
   // (source_id, slug) row. Pre-fix, putPage relied on the schema DEFAULT and
   // silently fabricated a duplicate at (default, slug) — causing later
   // bare-slug subqueries (getTags, deleteChunks, etc.) to crash with 21000.
-  const sourceId = opts.sourceId;
+  let sourceId = opts.sourceId;
   // Reject oversized payloads before any parsing, chunking, or embedding happens.
   // Uses Buffer.byteLength to count UTF-8 bytes the same way disk size would,
   // so the network path behaves identically to the file path.
@@ -362,9 +366,13 @@ export async function importFromContent(
   const parsed = (screen as { parsed: ParsedMarkdown }).parsed;
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct content import', { sourceId: sourceId ?? 'default' });
   const importScreened = async (): Promise<ImportResult> => {
-    // Canonicalize only free-prose fields before protected-fence parsing, hidden
-    // row merging, hashing and indexing. Frontmatter identities stay untouched.
-    parsed.title = sanitizeText(parsed.title);
+    const routedImport = await routeMarkdownImport(engine, opts.prepare, parsed, slug, sourceId, opts.privateSourceSnapshot, opts.remote);
+    ({ slug, sourceId } = routedImport);
+    const routedFromSourceId = routedImport.routedFromSourceId;
+    const prepareWithStamp = opts.prepare && routedImport.privateSourceStamp
+      ? (value: import('./persistence/prepared-import.ts').PreparedContentImport) => opts.prepare!({ ...value, privateSourceStamp: routedImport.privateSourceStamp })
+      : opts.prepare;
+    // Body fields are sanitized here, where this file already owns the reviewed reader. The router only needs the title.
     parsed.compiled_truth = sanitizeText(parsed.compiled_truth);
     parsed.timeline = sanitizeText(parsed.timeline);
 
@@ -569,7 +577,7 @@ export async function importFromContent(
       const reseal = await projectionBelowSafeFence(engine, existing.id);
       if (opts.prepare) {
         const result: ImportResult = { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...fenceFields };
-        return opts.prepare({ slug, parsedPage, observedRevision: (existing as typeof existing & { knowledge_revision?: string }).knowledge_revision ?? null,
+        return prepareWithStamp!({ slug, parsedPage, observedRevision: (existing as typeof existing & { knowledge_revision?: string }).knowledge_revision ?? null,
           noop: true, result, validate: async () => {},
           apply: async tx => { if (reseal) await queuePageProjection(tx, sourceId ?? 'default', slug, 'safe_chunk_reseal'); } });
       }
@@ -603,7 +611,7 @@ export async function importFromContent(
     if (identity.kind === 'duplicate') {
       if (opts.prepare) {
         const result: ImportResult = { slug: identity.dupSlug, status: 'skipped', chunks: 0, parsedPage, ...fenceFields };
-        return opts.prepare({ slug: identity.dupSlug, parsedPage, observedRevision: (existing as (typeof existing & { knowledge_revision?: string }) | null)?.knowledge_revision ?? null,
+        return prepareWithStamp!({ slug: identity.dupSlug, parsedPage, observedRevision: (existing as (typeof existing & { knowledge_revision?: string }) | null)?.knowledge_revision ?? null,
           noop: true, result, validate: async () => {}, apply: async () => {} });
       }
       process.stderr.write(
@@ -870,7 +878,7 @@ export async function importFromContent(
       if (deferChunks) return { pageId, sealed: false, projectionPending: true as const };
       return { pageId, sealed: !opts.coordinated && !opts.beforeCommit, ...(deferSeal ? { chunkerSeal: MARKDOWN_CHUNKER_VERSION } : {}) };
     };
-    if (opts.prepare) return opts.prepare({
+    if (opts.prepare) return prepareWithStamp!({
       slug, parsedPage, observedRevision: (existing as (typeof existing & { knowledge_revision?: string }) | null)?.knowledge_revision ?? null,
       noop: false, contentHash: hash, result: { slug, status: 'imported', chunks: segmented ? segmented.prepared.rows.chunks : chunks.length, parsedPage,
         ...(pageQuarantined ? { quarantined: true } : {}), ...(pageFlagged ? { flagged: true, flag_reason: pageFlagReason } : {}), ...(disposition.gate ? { gate: disposition.gate } : {}), ...fenceFields },
@@ -878,7 +886,11 @@ export async function importFromContent(
       apply: applyPrepared, ...(segmented ? { afterCommit: async (target: BrainEngine) => { await segmented.afterCommit(target); }, segmented }
         : opts.boundedChunkWrites ? { afterCommit: async (target: BrainEngine) => { if (chunkReplacementDeferred) await continueDeferredProjection(target, txOpts.sourceId, slug); } } : {}),
     });
-    await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, tx => run(tx, () => applyPrepared(tx)), writeTrustOfGate(opts.writeGate)).catch(async (err: unknown) => {
+    await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, async tx => {
+      const applied = await run(tx, () => applyPrepared(tx));
+      if (routedFromSourceId) for (const copy of new Set([slug, normalizeSlug(rawSlug)])) await tx.softDeletePage(copy, { sourceId: routedFromSourceId });
+      return applied;
+    }, writeTrustOfGate(opts.writeGate)).catch(async (err: unknown) => {
       await abortSegmentedStaging(engine, segmented?.prepared);
       // #4287: name the dimension-mismatch rollback instead of letting the bare
       // pgvector message ("expected N dimensions, not M") surface with no code,
