@@ -73,7 +73,7 @@ function callers(engine: () => BrainEngine, source: string) {
       const localFederated = await noGrantFederatedScope(engine(), auth.hasSourceGrant, sourceId);
       return textOf(await dispatchToolCall(engine(), op, { ...params }, {
         remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: auth.takesHoldersAllowList ?? ['world'],
-        metaHook: getBrainHotMemoryMeta, sessionId: `fact-reads-${who}`,
+        metaHook: getBrainHotMemoryMeta, hotMemoryOn: true, sessionId: `fact-reads-${who}`,
         ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
       }) as never);
     },

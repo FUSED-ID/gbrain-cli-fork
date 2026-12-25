@@ -66,7 +66,7 @@ for (const kind of testBackends()) {
         remote: true, transport: 'http', auth: await verify(tokens[as.token]!), sourceId: SRC, takesHoldersAllowList: ['world'],
         ...(as.actor !== undefined ? { actor: { header: as.actor } } : {}),
         ...(extra.sessionId ? { sessionId: extra.sessionId } : {}),
-        metaHook: (name, ctx) => getBrainHotMemoryMeta(name, ctx),
+        metaHook: (name, ctx) => getBrainHotMemoryMeta(name, ctx), hotMemoryOn: true,
       });
       const text = out.content.map(c => c.text).join('\n');
       let json: Record<string, any> = {};

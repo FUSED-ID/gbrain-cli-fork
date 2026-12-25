@@ -179,7 +179,7 @@ for (const kind of testBackends()) {
       const out: ToolResult = await dispatchToolCall(engine, op, { ...params }, {
         remote: true, transport: 'http', auth: await verify(tokens[as.token]!), sourceId: SRC, takesHoldersAllowList: ['world'],
         ...(as.actor !== undefined || as.audience !== undefined ? { actor: { header: as.actor, ...(as.audience !== undefined ? { audience: as.audience } : {}) } } : {}), ...extra,
-        metaHook: (name, ctx) => getBrainHotMemoryMeta(name, ctx),
+        metaHook: (name, ctx) => getBrainHotMemoryMeta(name, ctx), hotMemoryOn: true,
       });
       const text = out.content.map(c => c.text).join('\n');
       let json: Record<string, any> = {};

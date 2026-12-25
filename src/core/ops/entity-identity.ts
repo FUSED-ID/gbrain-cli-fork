@@ -168,6 +168,9 @@ const entity_identity_list: Operation = {
       g.push(m);
       groups.set(m.entity_id, g);
     }
+    // An automatic linker always writes two or more members, so one visible member tells a remote caller that a page it may
+    // not read matches: leave that group out. A group the owner made by hand stays listed.
+    if (appliesRemoteReadPolicy(ctx.remote)) for (const [id, ms] of groups) if (ms.length < 2 && ms.every(m => m.established_by !== 'manual')) groups.delete(id);
     return {
       identities: [...groups.entries()].map(([entity_id, ms]) => ({
         entity_id,

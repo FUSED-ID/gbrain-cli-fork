@@ -48,7 +48,7 @@ import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { isDatetimeInputError, normalizeSlug } from '../utils.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
-import { enforcePrivatePageWrite } from '../private-source-routing.ts';
+import { enforcePrivatePageWrite, isRoutedAwayPage } from '../private-source-routing.ts';
 import { normalizePageWriteSlugWithConfig, pageWriteSlug } from '../slug-namespace.ts';
 import { guardUnsourcedPutEarly, noteSuppressedSourceFlip } from '../persistence/unsourced-put-fork.ts';
 import {
@@ -183,6 +183,9 @@ const get_page: Operation = {
         resolved_slug = page.slug;
       }
     }
+
+    // A tombstoned public copy of a page that now lives in the private source reads as missing for a remote caller.
+    if (page?.deleted_at && ctx.remote !== false && await isRoutedAwayPage(ctx.engine, page)) { page = null; snapshot = null; }
 
     if (!page) {
       let elsewhereSource: string | undefined;

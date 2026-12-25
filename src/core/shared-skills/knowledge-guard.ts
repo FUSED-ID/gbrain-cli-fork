@@ -119,6 +119,9 @@ export async function assertKnowledgePublicationAllowed(
     ...(pack.worktree_root !== null && pack.relative_path !== null ? [resolve(pack.worktree_root, pack.relative_path)] : []),
   ]))].map(root => screeningPath(`pack-root\0${root}`, () => canonicalFilesystemPath(root)));
   const paths = preparedFile ? [preparedFile.path] : [];
+  // A file: source_uri records where a page came from; no write goes to it. Resolving it opens a folder outside the brain,
+  // and on macOS a background process blocks forever on a privacy prompt there (Downloads, Documents). Compare it as written.
+  const recordedOrigins: string[] = [];
   const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1 AND incarnation=$2::uuid', [row.source_id, row.source_incarnation]);
   const sourceRoots = [...new Set([...(source?.local_path ? [source.local_path] : []), ...(preparedFile ? [preparedFile.root] : []),
     ...(ownPack?.worktree_root !== null && ownPack?.worktree_root !== undefined && ownPack.relative_path !== null
@@ -134,7 +137,7 @@ export async function assertKnowledgePublicationAllowed(
         if (recorded) paths.push(recorded);
       }
       if (alias.source_uri?.startsWith('file:') && !isRelativeFileUri(alias.source_uri)) {
-        try { paths.push(fileURLToPath(alias.source_uri)); } catch {
+        try { recordedOrigins.push(resolve(fileURLToPath(alias.source_uri))); } catch {
           // An unresolved alias must still fail closed, but it does not prove
           // that this ordinary page is part of a shared skillpack.
           const error = new OperationError('invalid_source_uri',
@@ -146,6 +149,13 @@ export async function assertKnowledgePublicationAllowed(
       }
     }
   }
+  const spelledRoots = [...new Set([...roots, ...packs.flatMap(pack => [
+    ...(pack.source_root ? [resolve(pack.source_root)] : []),
+    ...(pack.worktree_root !== null && pack.relative_path !== null ? [resolve(pack.worktree_root, pack.relative_path)] : []),
+  ])])];
+  const insideKnownRoot = (path: string) => [...spelledRoots, ...sourceRoots.map(root => resolve(root))]
+    .some(root => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`); });
+  for (const origin of recordedOrigins) if (insideKnownRoot(origin)) paths.push(origin);
   for (const path of paths) {
     const target = canonicalFilesystemPath(path);
     for (const root of roots) {

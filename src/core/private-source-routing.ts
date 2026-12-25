@@ -720,18 +720,25 @@ export async function enforcePrivateFactWrite(
   target: { sourceId: string; pageSlug?: string | null; entitySlug?: string | null; visibility?: string | null },
 ): Promise<void> {
   if (!(await shouldAssertPrivateRouting(engine, target.sourceId))) return;
-  const slug = target.pageSlug?.trim() || target.entitySlug?.trim();
-  if (!slug) return;
-  const page = await engine.getPage(slug, { sourceId: target.sourceId, includeDeleted: true });
-  const route = await enforcePrivatePageWrite(engine, {
-    requestedSourceId: target.sourceId, slug, entityType: page?.type, entityName: page?.title, frontmatter: page?.frontmatter,
-  });
-  if (route.routed && route.sourceId !== target.sourceId) {
-    throw new Error(`private-write routing refused fact write for '${slug}' in source '${target.sourceId}'; route it to '${route.sourceId}'.`);
+  // Both names count: the page the fact is filed under, and the person it is about.
+  const slugs = new Set([target.pageSlug?.trim(), target.entitySlug?.trim()].filter((s): s is string => !!s));
+  for (const slug of slugs) {
+    const page = await engine.getPage(slug, { sourceId: target.sourceId, includeDeleted: true });
+    const route = await enforcePrivatePageWrite(engine, {
+      requestedSourceId: target.sourceId, slug, entityType: page?.type, entityName: page?.title, frontmatter: page?.frontmatter,
+    });
+    if (route.routed && route.sourceId !== target.sourceId) {
+      throw new Error(`private-write routing refused fact write for '${slug}' in source '${target.sourceId}'; route it to '${route.sourceId}'.`);
+    }
   }
-  if (target.visibility === 'world' && route.routed && route.sourceId !== target.sourceId) {
-    throw new Error(`world-visible fact denied for private-routed page '${slug}'.`);
-  }
+}
+
+/** A page whose identity is routed to the private source: its old copy in the public source must not be read remotely. */
+export async function isRoutedAwayPage(engine: BrainEngine, page: Page): Promise<boolean> {
+  const sourceId = page.source_id ?? DEFAULT_SOURCE_ID;
+  if (!(await shouldAssertPrivateRouting(engine, sourceId))) return false;
+  const route = await resolvePrivateWriteSource(engine, { requestedSourceId: sourceId, slug: page.slug, entityType: page.type, entityName: page.title, frontmatter: page.frontmatter });
+  return route.routed && route.sourceId !== sourceId;
 }
 
 function matchesExcludedPeople(source: { config?: unknown; local_path: string | null }, input: PrivateWriteRouteInput): boolean {

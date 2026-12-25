@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -67,12 +67,14 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
         await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, 'default']);
         const aliasRoot = join(scratch, 'alias-source'); mkdirSync(aliasRoot);
         await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('alias-source','Alias source',$1)", [aliasRoot]);
+        mkdirSync(join(scratch, 'outside')); symlinkSync(join(scratch, 'outside', 'loop'), join(scratch, 'outside', 'loop'));
         for (const [slug, sourcePath, sourceUri] of [
           ['notes/path-alias', 'skills/alpha/SKILL.md', null],
           ['notes/manifest-alias', 'skillpack.json', null],
           ['notes/uri-alias', null, pathToFileURL(join(root, 'skills/alpha/references/guide.md')).href],
           ['notes/invalid-uri-alias', 'notes/invalid-uri-alias.md', 'file:///notes/%2F.md'],
           ['notes/relative-uri-alias', null, 'file://notes/relative-uri-alias.md'],
+          ['notes/outside-origin', null, pathToFileURL(join(scratch, 'outside', 'loop', 'report.pdf')).href],
         ]) {
           await engine.putPage(slug!, { title: 'Synthetic alias', type: 'note', compiled_truth: '', timeline: '', frontmatter: {} }, { sourceId: 'default' });
           await engine.executeRaw('UPDATE pages SET source_path=$1,source_uri=$2 WHERE source_id=$3 AND slug=$4', [sourcePath, sourceUri, 'default', slug]);
@@ -345,4 +347,13 @@ test('managed sync imports and deletions cannot disguise canonical files as know
   await expect(importFromContent(f.engine, 'skills/alpha/skill', note, { sourceId: 'default', noEmbed: true }))
     .rejects.toMatchObject({ code: 'writer_coordinator_required' });
   expect(await canonicalState(f)).toEqual(before);
+}), 120_000);
+
+test('W95: a recorded file origin outside every known root is compared as written and never opened', () => fixture(async f => {
+  const outside = join(f.scratch, 'outside');
+  // A looping link stands for a folder macOS will not let a background process open: resolving it throws ELOOP.
+  expect(() => realpathSync(join(outside, 'loop', 'report.pdf'))).toThrow();
+  await expect(assertKnowledgePublicationAllowed(f.engine, { source_id: 'default', source_incarnation: f.incarnation, slug: 'notes/outside-origin' })).resolves.toBeUndefined();
+  // Still refused: an origin inside the pack, spelled through the registered root.
+  await expect(assertKnowledgePublicationAllowed(f.engine, { source_id: 'default', source_incarnation: f.incarnation, slug: 'notes/uri-alias' })).rejects.toMatchObject({ code: 'skill_bundle_required' });
 }), 120_000);
